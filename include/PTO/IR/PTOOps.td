@@ -1,12 +1,9 @@
-// Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
-
 //===- PTOOps.td - Pattern descriptor operations -----------*- tablegen -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
 //===----------------------------------------------------------------------===//
 //
 // This file declares the PTO dialect operations.
@@ -34,34 +31,32 @@ include "mlir/Interfaces/ViewLikeInterface.td"
 // Types
 //===----------------------------------------------------------------------===//
 
-def TensorOrMemref :
-  AnyTypeOf<[AnyMemRef, AnyRankedTensor], "Tensor or Memref">;
+def TensorOrMemref
+    : AnyTypeOf<[AnyMemRef, AnyRankedTensor], "Tensor or Memref">;
 
-def PTODpsType :
-  AnyTypeOf<[AnyRankedTensor, AnyMemRef, PartitionTensorViewType, TileBufType]>;
+def PTODpsType : AnyTypeOf<[AnyRankedTensor, AnyMemRef, PartitionTensorViewType,
+                            TileBufType]>;
 
-def PtrOrMemRef :
-  AnyTypeOf<[PtrType, AnyMemRef], "Ptr or MemRef">;
+def PtrOrMemRef : AnyTypeOf<[PtrType, AnyMemRef], "Ptr or MemRef">;
 
-def TileBufOrMemRef :
-  AnyTypeOf<[TileBufType, AnyMemRef], "TileBuf or MemRef">;
+def TileBufOrMemRef : AnyTypeOf<[TileBufType, AnyMemRef], "TileBuf or MemRef">;
 
-def ScalarPtrOrMemRef :
-  TypeConstraint<
-    CPred<"::mlir::pto::isScalarPtrOrMemRef($_self)">,
-    "Ptr or MemRef in GM">;
+def ScalarPtrOrMemRef
+    : TypeConstraint<CPred<"::mlir::pto::isScalarPtrOrMemRef($_self)">,
+                     "Ptr or GM MemRef">;
 
-def ScalarType :
-  AnyTypeOf<[AnySignlessInteger, AnyFloat], "numeric (integer/float)">;
+def ScalarType
+    : AnyTypeOf<[Index, AnySignlessInteger, AnyFloat],
+                "numeric (index/integer/float)">;
 
 //===----------------------------------------------------------------------===//
 // Op Class
 //===----------------------------------------------------------------------===//
 class PTO_TOp<string mnemonic, list<Trait> traits = []>
-    : Op<PTO_Dialect, mnemonic, !listconcat(traits, [ ])>;
+    : Op<PTO_Dialect, mnemonic, !listconcat(traits, [])>;
 
 class PTO_DpsOp<string mnemonic, list<Trait> traits = []>
-    : Op<PTO_Dialect, mnemonic, traits # [DestinationStyleOpInterface]> {
+    : Op<PTO_Dialect, mnemonic, traits#[DestinationStyleOpInterface]> {
   let extraClassDeclaration = [{
     ::mlir::MutableOperandRange getDpsInitsMutable() {
       return getDstMutable();
@@ -70,27 +65,24 @@ class PTO_DpsOp<string mnemonic, list<Trait> traits = []>
 }
 
 class PTO_Op<string mnemonic, list<Trait> traits = []>
-    : Op<PTO_Dialect, mnemonic, !listconcat(traits, [ ])>;
+    : Op<PTO_Dialect, mnemonic, !listconcat(traits, [])>;
+
+include "PTO/IR/VPTOOps.td"
 
 //===----------------------------------------------------------------------===//
 // Pointer/View Ops (for your front-end IR)
 //===----------------------------------------------------------------------===//
 
-def AddPtrOp : PTO_Op<"addptr", [
-    Pure,
-    AllTypesMatch<["ptr", "result"]>,
-    DeclareOpInterfaceMethods<InferTypeOpInterface>
-  ]> {
+def AddPtrOp
+    : PTO_Op<"addptr", [Pure, AllTypesMatch<["ptr", "result"]>,
+                        DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
   let summary = "Add an element offset to a !pto.ptr";
   let description = [{
     Computes a new pointer by adding an element offset to the base pointer.
     The offset is in elements (not bytes).
   }];
 
-  let arguments = (ins
-    PtrType:$ptr,
-    Index:$offset
-  );
+  let arguments = (ins PtrType:$ptr, Index:$offset);
 
   let results = (outs PtrType:$result);
 
@@ -101,19 +93,40 @@ def AddPtrOp : PTO_Op<"addptr", [
   }];
 }
 
+def CastPtrOp : PTO_Op<"castptr", [Pure]> {
+  let summary = "Cast between integer and !pto.ptr, or between !pto.ptr types";
+  let description = [{
+    Performs an explicit pointer-domain cast.
+
+    Supported cases:
+    - integer -> !pto.ptr<elem, space>
+    - !pto.ptr<elem, space> -> integer
+    - !pto.ptr<srcElem, space> -> !pto.ptr<dstElem, space>
+    - memref<..., space> -> !pto.ptr<elem, space> (extract the aligned base ptr)
+
+    Pointer-to-pointer casts must stay within the same PTO memory space. Cross
+    space casts such as gm <-> ub are rejected by the verifier.
+  }];
+
+  let arguments = (ins AnyType:$input);
+  let results = (outs AnyType:$result);
+
+  let hasVerifier = 1;
+
+  let assemblyFormat = [{
+    $input attr-dict `:` type($input) `->` type($result)
+  }];
+}
+
 //===----------------------------------------------------------------------===//
 // Scalar pointer load/store
 //===----------------------------------------------------------------------===//
 
-def LoadScalarOp : PTO_Op<"load_scalar", [
-    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-  ]> {
+def LoadScalarOp : PTO_Op<"load_scalar", [DeclareOpInterfaceMethods<
+                                             MemoryEffectsOpInterface>]> {
   let summary = "Load a single scalar element from a pointer at offset.";
 
-  let arguments = (ins
-    ScalarPtrOrMemRef:$ptr,
-    Index:$offset
-  );
+  let arguments = (ins ScalarPtrOrMemRef:$ptr, Index:$offset);
 
   let results = (outs AnyType:$value);
 
@@ -124,16 +137,11 @@ def LoadScalarOp : PTO_Op<"load_scalar", [
   }];
 }
 
-def StoreScalarOp : PTO_Op<"store_scalar", [
-    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-  ]> {
+def StoreScalarOp : PTO_Op<"store_scalar", [DeclareOpInterfaceMethods<
+                                               MemoryEffectsOpInterface>]> {
   let summary = "Store a single scalar element to a pointer at offset.";
 
-  let arguments = (ins
-    ScalarPtrOrMemRef:$ptr,
-    Index:$offset,
-    AnyType:$value
-  );
+  let arguments = (ins ScalarPtrOrMemRef:$ptr, Index:$offset, AnyType:$value);
 
   let results = (outs);
 
@@ -145,14 +153,11 @@ def StoreScalarOp : PTO_Op<"store_scalar", [
 }
 
 def MakeTensorViewOp : PTO_Op<"make_tensor_view", [AttrSizedOperandSegments]> {
-  let summary = "Wrap a pointer as a tensor_view descriptor (no allocation, no copy).";
+  let summary =
+      "Wrap a pointer as a tensor_view descriptor (no allocation, no copy).";
 
-  let arguments = (ins
-    AnyType:$ptr,
-    Variadic<Index>:$shape,
-    Variadic<Index>:$strides,
-    OptionalAttr<PTO_LayoutAttr>:$layout
-  );
+  let arguments = (ins AnyType:$ptr, Variadic<Index>:$shape,
+      Variadic<Index>:$strides, OptionalAttr<PTO_LayoutAttr>:$layout);
 
   let results = (outs AnyType:$result);
 
@@ -164,7 +169,8 @@ def MakeTensorViewOp : PTO_Op<"make_tensor_view", [AttrSizedOperandSegments]> {
 // PartitionViewOp
 // =============================================================================
 def PartitionViewOp : PTO_Op<"partition_view", [AttrSizedOperandSegments]> {
-  let summary = "Partition a tensor view into a smaller logical view (logical slicing).";
+  let summary =
+      "Partition a tensor view into a smaller logical view (logical slicing).";
   let description = [{
     Captures a specific calculation region from a large view.
     It carries offsets (where to read) and sizes (how much to read).
@@ -174,11 +180,11 @@ def PartitionViewOp : PTO_Op<"partition_view", [AttrSizedOperandSegments]> {
            : !pto.tensor_view -> !pto.partition_tensor_view
   }];
 
-  let arguments = (ins
-    TensorViewType:$source,    // 输入: 物理大底座 (MakeTensorViewOp 的结果)
-    Variadic<Index>:$offsets,  // 动态 offsets
-    Variadic<Index>:$sizes     // 动态 sizes
-  );
+  let arguments =
+      (ins TensorViewType:$source, // 输入: 物理大底座 (MakeTensorViewOp 的结果)
+          Variadic<Index>:$offsets, // 动态 offsets
+          Variadic<Index>:$sizes    // 动态 sizes
+      );
 
   let results = (outs PartitionTensorViewType:$result); // 输出: 逻辑切片
 
@@ -191,8 +197,8 @@ def PartitionViewOp : PTO_Op<"partition_view", [AttrSizedOperandSegments]> {
 }
 
 // Helper: tensor_view or memref (after lowering tensor_view to memref).
-def TensorViewOrMemRef :
-  AnyTypeOf<[TensorViewType, AnyMemRef], "TensorView or MemRef">;
+def TensorViewOrMemRef
+    : AnyTypeOf<[TensorViewType, AnyMemRef], "TensorView or MemRef">;
 
 // Get the size of a dimension of a tensor_view or its lowered memref view.
 // Result type: Index (use arith.index_cast if i32 is needed).
@@ -208,10 +214,7 @@ def GetTensorViewDimOp : PTO_Op<"get_tensor_view_dim", [Pure]> {
       %dim_size = pto.get_tensor_view_dim %mr, %dim_index
         : memref<...>, index -> index
   }];
-  let arguments = (ins
-    TensorViewOrMemRef:$tensor_view,
-    Index:$dim_index
-  );
+  let arguments = (ins TensorViewOrMemRef:$tensor_view, Index:$dim_index);
   let results = (outs Index:$result);
   let assemblyFormat = [{
     $tensor_view `,` $dim_index `:` qualified(type($tensor_view)) `->` qualified(type($result))
@@ -222,11 +225,8 @@ def GetTensorViewDimOp : PTO_Op<"get_tensor_view_dim", [Pure]> {
 def AllocTileOp : PTO_Op<"alloc_tile", [AttrSizedOperandSegments]> {
   let summary = "Allocates a tile buffer (logical buffer).";
 
-  let arguments = (ins
-    Optional<I64>:$addr,
-    Optional<Index>:$valid_row,
-    Optional<Index>:$valid_col
-  );
+  let arguments = (ins Optional<I64>:$addr, Optional<Index>:$valid_row,
+      Optional<Index>:$valid_col);
 
   let results = (outs TileBufType:$result);
 
@@ -242,15 +242,12 @@ def AllocTileOp : PTO_Op<"alloc_tile", [AttrSizedOperandSegments]> {
   }];
 }
 
-
 // ============================================================================
 // BindTileOp: 将 Config 和 Valid Dims 绑定到 MemRef 上
 // ============================================================================
-def BindTileOp : PTO_Op<"bind_tile", [
-    Pure,
-    AttrSizedOperandSegments
-    // 允许输入 offset:0 -> 输出 offset:?
-  ]> {
+def BindTileOp : PTO_Op<"bind_tile", [Pure, AttrSizedOperandSegments
+                                      // 允许输入 offset:0 -> 输出 offset:?
+]> {
   let summary = "Binds metadata and implicitly casts layout";
   let description = [{
     Wraps a memref with PTO metadata (valid dimensions and config).
@@ -258,12 +255,8 @@ def BindTileOp : PTO_Op<"bind_tile", [
 
   // [修改] 以前是 Variadic<Index>:$valid_dims
   // 现在改为明确的 Optional Row/Col，与 PointerCastOp 保持一致
-  let arguments = (ins
-    AnyMemRef:$source,
-    Optional<Index>:$valid_row,
-    Optional<Index>:$valid_col,
-    TileBufConfigAttr:$config
-  );
+  let arguments = (ins AnyMemRef:$source, Optional<Index>:$valid_row,
+      Optional<Index>:$valid_col, TileBufConfigAttr:$config);
 
   let results = (outs AnyMemRef:$result);
 
@@ -278,7 +271,7 @@ def SubsetOp : PTO_Op<"subset", [
     ViewLikeOpInterface,
     DeclareOpInterfaceMethods<InferTypeOpInterface> // 启用 C++ 推导
   ]> {
-  
+
   let summary = "Create a strided view (subset) from a parent tile.";
   let description = [{
     Creates a view into the source tile.
@@ -287,10 +280,9 @@ def SubsetOp : PTO_Op<"subset", [
     - Result Offset: Represented as multi-dimensional symbols (s0, s1...) in the layout map.
   }];
 
-  let arguments = (ins
-    TileBufType:$source,
-    Variadic<Index>:$offsets, // 运行时动态偏移 [i, j]
-    I64ArrayAttr:$sizes       // 静态形状 [32, 32]
+  let arguments = (ins TileBufType:$source,
+      Variadic<Index>:$offsets, // 运行时动态偏移 [i, j]
+      I64ArrayAttr:$sizes       // 静态形状 [32, 32]
   );
 
   let results = (outs TileBufType:$result);
@@ -313,9 +305,8 @@ def SubsetOp : PTO_Op<"subset", [
   }];
 }
 
-def SetValidShapeOp : PTO_Op<"set_validshape", [
-    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-  ]> {
+def SetValidShapeOp : PTO_Op<"set_validshape", [DeclareOpInterfaceMethods<
+                                                   MemoryEffectsOpInterface>]> {
   let summary = "Update valid row/col metadata in-place on a dynamic tile";
   let description = [{
     Updates the runtime valid_row/valid_col metadata on an existing dynamic
@@ -327,11 +318,8 @@ def SetValidShapeOp : PTO_Op<"set_validshape", [
     or a view derived from it). Function arguments/results are not supported.
   }];
 
-  let arguments = (ins
-    TileBufOrMemRef:$source,
-    Index:$valid_row,
-    Index:$valid_col
-  );
+  let arguments = (ins TileBufOrMemRef:$source, Index:$valid_row,
+      Index:$valid_col);
 
   let hasVerifier = 1;
 
@@ -345,11 +333,9 @@ def SetValidShapeOp : PTO_Op<"set_validshape", [
 // SSA TileBuf Config Ops (aliasing views)
 // ============================================================================
 
-def BitcastOp : PTO_Op<"bitcast", [
-    Pure,
-    ViewLikeOpInterface
-  ]> {
-  let summary = "SSA dtype reinterpretation of a tile buffer view (aliases src storage)";
+def BitcastOp : PTO_Op<"bitcast", [Pure, ViewLikeOpInterface]> {
+  let summary =
+      "SSA dtype reinterpretation of a tile buffer view (aliases src storage)";
   let description = [{
     Returns a tile buffer view with a different element type (dtype) while
     reusing the same underlying storage as the source.
@@ -357,17 +343,14 @@ def BitcastOp : PTO_Op<"bitcast", [
     This op is a metadata/config rewrite only (no data movement).
   }];
 
-  let arguments = (ins
-    TileBufType:$src
-  );
+  let arguments = (ins TileBufType:$src);
 
-  let results = (outs
-    TileBufType:$result
-  );
+  let results = (outs TileBufType:$result);
 
   let hasVerifier = 1;
 
-  let assemblyFormat = "$src attr-dict `:` qualified(type($src)) `->` qualified(type($result))";
+  let assemblyFormat =
+      "$src attr-dict `:` qualified(type($src)) `->` qualified(type($result))";
 
   let extraClassDeclaration = [{
     ::mlir::Value getViewSource() { return getSrc(); }
@@ -380,13 +363,12 @@ def BitcastOp : PTO_Op<"bitcast", [
 // -------------------------
 // DPS versions in tile world
 // -------------------------
-def TLoadOp  : PTO_TOp<"tload", [
-  PTO_DpsInitOpInterface,
-  AttrSizedOperandSegments,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "PTO data load operation (Dimension Collapse: PartitionView -> TileBuf).";
+def TLoadOp
+    : PTO_TOp<"tload", [PTO_DpsInitOpInterface, AttrSizedOperandSegments,
+                        OpPipeInterface,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary =
+      "PTO data load operation (Dimension Collapse: PartitionView -> TileBuf).";
   let description = [{
     Loads data from a high-dimensional logical partition view into a 2D physical tile buffer.
     Constraint: The product of partition view sizes must match the product of tile buffer valid dims.
@@ -394,72 +376,69 @@ def TLoadOp  : PTO_TOp<"tload", [
       pto.tload ins(%partition_view) outs(%tile_buf)
   }];
 
-  let arguments = (ins 
-    PTODpsType:$src,
-    PTODpsType:$dst,
-    OptionalAttr<PTO_PadModeAttr>:$pad_mode,
-    Optional<AnyType>:$pad_value,
-    Optional<Index>:$left_padding_num,
-    Optional<AnyType>:$right_padding_num,
-    DefaultValuedOptionalAttr<BoolAttr, "false">:$init_out_buffer,
-    Optional<AnyType>:$init_condition
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst,
+      OptionalAttr<PTO_PadModeAttr>:$pad_mode, Optional<AnyType>:$pad_value,
+      Optional<Index>:$left_padding_num, Optional<AnyType>:$right_padding_num,
+      DefaultValuedOptionalAttr<BoolAttr, "false">:$init_out_buffer,
+      Optional<AnyType>:$init_condition);
 
-  let results = (outs
-    Optional<AnyRankedTensor>:$result
-  );
+  let results = (outs Optional<AnyRankedTensor>:$result);
 
   let hasVerifier = 1;
 
   let builders = [
-    // 1. Basic: (src, dst)
-    OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst), [{
+      // 1. Basic: (src, dst)
+      OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst), [{
       build($_builder, $_state, res, src, dst, 
             /*pad_mode=*/nullptr, /*pad_value=*/nullptr, 
             /*left=*/nullptr, /*right=*/nullptr, 
             /*init_out=*/nullptr, /*init_cond=*/nullptr); 
     }]>,
 
-    // 2. With left_padding_num
-    OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst,
-                   "Value":$left_padding_num), [{
+      // 2. With left_padding_num
+      OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst,
+                    "Value":$left_padding_num),
+                [{
       build($_builder, $_state, res, src, dst, 
             nullptr, nullptr, left_padding_num, nullptr, nullptr, nullptr);
     }]>,
 
-    // 3. With pad_mode, pad_value
-    OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst,
-                   "pto::PadModeAttr":$pad_mode, "Value":$pad_value), [{
+      // 3. With pad_mode, pad_value
+      OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst,
+                    "pto::PadModeAttr":$pad_mode, "Value":$pad_value),
+                [{
       build($_builder, $_state, res, src, dst, 
             pad_mode, pad_value, nullptr, nullptr, nullptr, nullptr);
     }]>,
 
-    // 4. ... + left
-    OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst,
-                   "pto::PadModeAttr":$pad_mode, "Value":$pad_value,
-                   "Value":$left_padding_num), [{
+      // 4. ... + left
+      OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst,
+                    "pto::PadModeAttr":$pad_mode, "Value":$pad_value,
+                    "Value":$left_padding_num),
+                [{
       build($_builder, $_state, res, src, dst, 
             pad_mode, pad_value, left_padding_num, nullptr, nullptr, nullptr);
     }]>,
 
-    // 5. ... + left + right
-    OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst,
-                   "pto::PadModeAttr":$pad_mode, "Value":$pad_value,
-                   "Value":$left_padding_num, "Value":$right_padding_num), [{
+      // 5. ... + left + right
+      OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst,
+                    "pto::PadModeAttr":$pad_mode, "Value":$pad_value,
+                    "Value":$left_padding_num, "Value":$right_padding_num),
+                [{
       build($_builder, $_state, res, src, dst, 
             pad_mode, pad_value, left_padding_num, right_padding_num, nullptr, nullptr);
     }]>,
 
-    // 6. ... + left + right + bool
-    OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst,
-                   "pto::PadModeAttr":$pad_mode, "Value":$pad_value,
-                   "Value":$left_padding_num, "Value":$right_padding_num,
-                   "bool":$init_out_buffer), [{
+      // 6. ... + left + right + bool
+      OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst,
+                    "pto::PadModeAttr":$pad_mode, "Value":$pad_value,
+                    "Value":$left_padding_num, "Value":$right_padding_num,
+                    "bool":$init_out_buffer),
+                [{
       build($_builder, $_state, res, src, dst, 
             pad_mode, pad_value, left_padding_num, right_padding_num, 
             init_out_buffer, nullptr);
-    }]>
-  ];
+    }]>];
 
   let assemblyFormat = [{
     `ins` `(` $src `:` qualified(type($src)) `)`
@@ -473,7 +452,7 @@ def TLoadOp  : PTO_TOp<"tload", [
     (`init_condition` `=` $init_condition^ `:` type($init_condition))?
     (`->` qualified(type($result))^)?
   }];
-  
+
   let extraClassDeclaration = [{
     static StringRef getOpName() { return "pto_load"; }
     ShapedType getSrcOperandType() {
@@ -489,11 +468,9 @@ def TLoadOp  : PTO_TOp<"tload", [
   }];
 }
 
-def TStoreOp: PTO_TOp<"tstore", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TStoreOp
+    : PTO_TOp<"tstore", [PTO_DpsInitOpInterface, OpPipeInterface,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "PTO data store operation (TileBuf -> PartitionView).";
   let description = [{
     Stores data from a 2D physical tile buffer back to a high-dimensional logical partition view.
@@ -502,14 +479,9 @@ def TStoreOp: PTO_TOp<"tstore", [
       pto.tstore ins(%tile_buf) outs(%partition_view)
   }];
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
-  let results = (outs
-    Optional<AnyRankedTensor>:$result
-  );
+  let results = (outs Optional<AnyRankedTensor>:$result);
 
   let hasVerifier = 1;
 
@@ -552,21 +524,15 @@ def TStoreOp: PTO_TOp<"tstore", [
   }];
 }
 
-def TTransOp : PTO_TOp<"ttrans", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TTransOp
+    : PTO_TOp<"ttrans", [PTO_DpsInitOpInterface, OpPipeInterface,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "PTO matrix trans operation (destination-style, DPS).";
   let description = [{
     DPS form:
       tile buf:  pto.ttrans ins(%src %tmp) outs(%dst)
   }];
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$tmp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$tmp, PTODpsType:$dst);
   let results = (outs);
 
   let assemblyFormat = [{
@@ -601,27 +567,23 @@ def TTransOp : PTO_TOp<"ttrans", [
 // Tile-world TOp versions (PTODpsType)
 // -------------------------
 
-def TMatmulBiasOp : PTO_TOp<"tmatmul.bias", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TMatmulBiasOp
+    : PTO_TOp<"tmatmul.bias", [PTO_DpsInitOpInterface, OpPipeInterface,
+                               DeclareOpInterfaceMethods<
+                                   MemoryEffectsOpInterface>]> {
   let summary = "Matmul with bias add (tile world, ins/outs).";
 
-  let arguments = (ins
-    PTODpsType:$a,
-    PTODpsType:$b,
-    PTODpsType:$bias,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$a, PTODpsType:$b, PTODpsType:$bias,
+      PTODpsType:$dst);
 
   let results = (outs Optional<AnyRankedTensor>:$result);
   let hasVerifier = 1;
 
-  //let builders = [
-  //  OpBuilder<(ins "TypeRange":$resultTypes, "Value":$a, "Value":$b, "Value":$bias, "Value":$dst), [{
-  //    build($_builder, $_state, resultTypes, a, b, bias, dst, ValueRange{});
-  //  }]>
+  // let builders = [
+  //   OpBuilder<(ins "TypeRange":$resultTypes, "Value":$a, "Value":$b,
+  //   "Value":$bias, "Value":$dst), [{
+  //     build($_builder, $_state, resultTypes, a, b, bias, dst, ValueRange{});
+  //   }]>
   //];
 
   let assemblyFormat = [{
@@ -639,19 +601,14 @@ def TMatmulBiasOp : PTO_TOp<"tmatmul.bias", [
 }
 
 // pto.tmatmul.mx ins(%a,%a_scale,%b,%b_scale) outs(%dst) -> tensor?
-def TMatmulMxOp : PTO_TOp<"tmatmul.mx", [
-    PTO_DpsInitOpInterface,
-    OpPipeInterface,
-    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-  ]> {
+def TMatmulMxOp
+    : PTO_TOp<
+          "tmatmul.mx", [PTO_DpsInitOpInterface, OpPipeInterface,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Matmul mx (tile world, ins/outs).";
 
-  let arguments = (ins
-    PTODpsType:$a,
-    PTODpsType:$a_scale,
-    PTODpsType:$b,
-    PTODpsType:$b_scale,
-    PTODpsType:$dst);
+  let arguments = (ins PTODpsType:$a, PTODpsType:$a_scale, PTODpsType:$b,
+      PTODpsType:$b_scale, PTODpsType:$dst);
 
   let results = (outs Optional<AnyRankedTensor>:$result);
   let hasVerifier = 1;
@@ -674,20 +631,14 @@ def TMatmulMxOp : PTO_TOp<"tmatmul.mx", [
 }
 
 // pto.tmatmul.mx.acc ins(%c_in,%a,%a_scale,%b,%b_scale) outs(%dst) -> tensor?
-def TMatmulMxAccOp : PTO_TOp<"tmatmul.mx.acc", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TMatmulMxAccOp
+    : PTO_TOp<"tmatmul.mx.acc", [PTO_DpsInitOpInterface, OpPipeInterface,
+                                 DeclareOpInterfaceMethods<
+                                     MemoryEffectsOpInterface>]> {
   let summary = "Matmul mx accumulate (tile world, ins/outs).";
 
-  let arguments = (ins
-    PTODpsType:$c_in,
-    PTODpsType:$a,
-    PTODpsType:$a_scale,
-    PTODpsType:$b,
-    PTODpsType:$b_scale,
-    PTODpsType:$dst);
+  let arguments = (ins PTODpsType:$c_in, PTODpsType:$a, PTODpsType:$a_scale,
+      PTODpsType:$b, PTODpsType:$b_scale, PTODpsType:$dst);
 
   let results = (outs Optional<AnyRankedTensor>:$result);
   let hasVerifier = 1;
@@ -710,24 +661,17 @@ def TMatmulMxAccOp : PTO_TOp<"tmatmul.mx.acc", [
 }
 
 // pto.tmatmul.mx.bias ins(%a,%a_scale,%b,%b_scale,%bias) outs(%dst)  -> tensor?
-def TMatmulMxBiasOp : PTO_TOp<"tmatmul.mx.bias",[
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TMatmulMxBiasOp
+    : PTO_TOp<"tmatmul.mx.bias", [PTO_DpsInitOpInterface, OpPipeInterface,
+                                  DeclareOpInterfaceMethods<
+                                      MemoryEffectsOpInterface>]> {
   let summary = "Matmul mx with bias (tile world, ins/outs).";
 
-  let arguments = (ins
-    PTODpsType:$a,
-    PTODpsType:$a_scale,
-    PTODpsType:$b,
-    PTODpsType:$b_scale,
-    PTODpsType:$bias,
-    PTODpsType:$dst);
+  let arguments = (ins PTODpsType:$a, PTODpsType:$a_scale, PTODpsType:$b,
+      PTODpsType:$b_scale, PTODpsType:$bias, PTODpsType:$dst);
 
   let results = (outs Optional<AnyRankedTensor>:$result);
   let hasVerifier = 1;
-
 
   let assemblyFormat = [{
     `ins` `(` $a `,` $a_scale `,` $b `,` $b_scale `,` $bias
@@ -744,22 +688,16 @@ def TMatmulMxBiasOp : PTO_TOp<"tmatmul.mx.bias",[
   }];
 }
 
-def TMatmulOp : PTO_TOp<"tmatmul", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "PTO matrix multiplication operation (optional bias), destination-style (DPS) in tile world.";
+def TMatmulOp
+    : PTO_TOp<
+          "tmatmul", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "PTO matrix multiplication operation (optional bias), "
+                "destination-style (DPS) in tile world.";
 
-  let arguments = (ins
-    PTODpsType:$lhs,
-    PTODpsType:$rhs,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$lhs, PTODpsType:$rhs, PTODpsType:$dst);
 
-  let results = (outs
-    Optional<AnyRankedTensor>:$result
-  );
+  let results = (outs Optional<AnyRankedTensor>:$result);
 
   let hasVerifier = 1;
 
@@ -779,23 +717,17 @@ def TMatmulOp : PTO_TOp<"tmatmul", [
   }];
 }
 
-def TMatmulAccOp : PTO_TOp<"tmatmul.acc", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "PTO matrix multiplication accumulate operation, destination-style (DPS, no bias).";
+def TMatmulAccOp
+    : PTO_TOp<"tmatmul.acc", [PTO_DpsInitOpInterface, OpPipeInterface,
+                              DeclareOpInterfaceMethods<
+                                  MemoryEffectsOpInterface>]> {
+  let summary = "PTO matrix multiplication accumulate operation, "
+                "destination-style (DPS, no bias).";
 
-  let arguments = (ins
-    PTODpsType:$acc_in,
-    PTODpsType:$lhs,
-    PTODpsType:$rhs,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$acc_in, PTODpsType:$lhs, PTODpsType:$rhs,
+      PTODpsType:$dst);
 
-  let results = (outs
-    Optional<AnyRankedTensor>:$result
-  );
+  let results = (outs Optional<AnyRankedTensor>:$result);
 
   let hasVerifier = 1;
 
@@ -814,22 +746,15 @@ def TMatmulAccOp : PTO_TOp<"tmatmul.acc", [
   }];
 }
 
-def TGemvOp : PTO_TOp<"tgemv", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "PTO matrix-vector multiplication operation (optional bias), destination-style (DPS) in tile world.";
+def TGemvOp
+    : PTO_TOp<"tgemv", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "PTO matrix-vector multiplication operation (optional bias), "
+                "destination-style (DPS) in tile world.";
 
-  let arguments = (ins
-    PTODpsType:$lhs,
-    PTODpsType:$rhs,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$lhs, PTODpsType:$rhs, PTODpsType:$dst);
 
-  let results = (outs
-    Optional<AnyRankedTensor>:$result
-  );
+  let results = (outs Optional<AnyRankedTensor>:$result);
 
   let hasVerifier = 1;
 
@@ -849,23 +774,17 @@ def TGemvOp : PTO_TOp<"tgemv", [
   }];
 }
 
-def TGemvAccOp : PTO_TOp<"tgemv.acc", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "PTO matrix-vector multiplication accumulate operation, destination-style (DPS, no bias).";
+def TGemvAccOp
+    : PTO_TOp<
+          "tgemv.acc", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "PTO matrix-vector multiplication accumulate operation, "
+                "destination-style (DPS, no bias).";
 
-  let arguments = (ins
-    PTODpsType:$acc_in,
-    PTODpsType:$lhs,
-    PTODpsType:$rhs,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$acc_in, PTODpsType:$lhs, PTODpsType:$rhs,
+      PTODpsType:$dst);
 
-  let results = (outs
-    Optional<AnyRankedTensor>:$result
-  );
+  let results = (outs Optional<AnyRankedTensor>:$result);
 
   let hasVerifier = 1;
 
@@ -884,19 +803,14 @@ def TGemvAccOp : PTO_TOp<"tgemv.acc", [
   }];
 }
 
-def TGemvBiasOp : PTO_TOp<"tgemv.bias", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TGemvBiasOp
+    : PTO_TOp<
+          "tgemv.bias", [PTO_DpsInitOpInterface, OpPipeInterface,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "GEMV with bias add (tile world, ins/outs).";
 
-  let arguments = (ins
-    PTODpsType :$a,
-    PTODpsType :$b,
-    PTODpsType :$bias,
-    PTODpsType :$dst
-  );
+  let arguments = (ins PTODpsType:$a, PTODpsType:$b, PTODpsType:$bias,
+      PTODpsType:$dst);
 
   let results = (outs Optional<AnyRankedTensor>:$result);
 
@@ -918,21 +832,14 @@ def TGemvBiasOp : PTO_TOp<"tgemv.bias", [
   }];
 }
 
-def TMovOp  : PTO_TOp<"tmov", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TMovOp
+    : PTO_TOp<"tmov", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Move data between domains (DPS version).";
-  
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
 
-  let results = (outs
-    Optional<AnyRankedTensor>:$result
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
+
+  let results = (outs Optional<AnyRankedTensor>:$result);
 
   let assemblyFormat = [{
     `ins` `(` $src `:` qualified(type($src)) `)`
@@ -1004,22 +911,17 @@ def TMovOp  : PTO_TOp<"tmov", [
   }];
 }
 
-
 //===----------------------------------------------------------------------===//
 // Pointer Cast Op (existing)
 //===----------------------------------------------------------------------===//
 
 def PointerCastOp : PTO_Op<"pointer_cast", [AttrSizedOperandSegments, Pure]> {
   let summary = "Casts an integer address to a MemRef with optional valid dims";
-  
+
   // 参数定义 (保持 Optional)
-  let arguments = (ins 
-    Variadic<I64>:$addrs,
-    Optional<Index>:$valid_row,
-    Optional<Index>:$valid_col,
-    OptionalAttr<TileBufConfigAttr>:$config
-  );
-  
+  let arguments = (ins Variadic<I64>:$addrs, Optional<Index>:$valid_row,
+      Optional<Index>:$valid_col, OptionalAttr<TileBufConfigAttr>:$config);
+
   let results = (outs Res<AnyMemRef, "", [MemAlloc]>:$result);
 
   // Assembly Format (去掉了 [])
@@ -1028,8 +930,10 @@ def PointerCastOp : PTO_Op<"pointer_cast", [AttrSizedOperandSegments, Pure]> {
   }];
 
   // Builder (修复 addOperand -> addOperands)
-  let builders = [
-    OpBuilder<(ins "Type":$result, "ValueRange":$addrs, "Value":$vRow, "Value":$vCol, "Attribute":$config), [{
+  let builders = [OpBuilder<(ins "Type":$result, "ValueRange":$addrs,
+                                "Value":$vRow, "Value":$vCol,
+                                "Attribute":$config),
+                            [{
       $_state.addTypes(result);
       $_state.addOperands(addrs);
       // [关键修复] addOperand -> addOperands
@@ -1042,8 +946,7 @@ def PointerCastOp : PTO_Op<"pointer_cast", [AttrSizedOperandSegments, Pure]> {
       int32_t vColSize = vCol ? 1 : 0;
       $_state.addAttribute("operandSegmentSizes", 
         $_builder.getDenseI32ArrayAttr({addrsSize, vRowSize, vColSize}));
-    }]>
-  ];
+    }]>];
 }
 
 // =============================================================================
@@ -1104,7 +1007,8 @@ def GetSubBlockNumOp : PTO_Op<"get_subblock_num", [Pure]> {
 // High-Level Synchronization Ops
 //===----------------------------------------------------------------------===//
 
-def PTO_PipeEventTypeLikeAttr : AnyAttrOf<[PTO_PipeEventTypeAttr, PTO_SyncOpTypeAttr]>;
+def PTO_PipeEventTypeLikeAttr
+    : AnyAttrOf<[PTO_PipeEventTypeAttr, PTO_SyncOpTypeAttr]>;
 
 def RecordEventOp : PTO_Op<"record_event"> {
   let summary = "Record an event for synchronization (High Level)";
@@ -1112,11 +1016,8 @@ def RecordEventOp : PTO_Op<"record_event"> {
     Records an event from a source operation type to a destination operation type.
     Will be lowered to `pto.set_flag` based on op-to-pipe mapping.
   }];
-  let arguments = (ins
-    PTO_PipeEventTypeLikeAttr:$src_op,
-    PTO_PipeEventTypeLikeAttr:$dst_op,
-    PTO_EventAttr:$event_id
-  );
+  let arguments = (ins PTO_PipeEventTypeLikeAttr:$src_op,
+      PTO_PipeEventTypeLikeAttr:$dst_op, PTO_EventAttr:$event_id);
   let results = (outs);
   let assemblyFormat = [{
     `[` $src_op `,` $dst_op `,` $event_id `]` attr-dict
@@ -1129,11 +1030,8 @@ def WaitEventOp : PTO_Op<"wait_event"> {
     Waits for an event from a source operation type to a destination operation type.
     Will be lowered to `pto.wait_flag` based on op-to-pipe mapping.
   }];
-  let arguments = (ins
-    PTO_PipeEventTypeLikeAttr:$src_op,
-    PTO_PipeEventTypeLikeAttr:$dst_op,
-    PTO_EventAttr:$event_id
-  );
+  let arguments = (ins PTO_PipeEventTypeLikeAttr:$src_op,
+      PTO_PipeEventTypeLikeAttr:$dst_op, PTO_EventAttr:$event_id);
   let results = (outs);
   let assemblyFormat = [{
     `[` $src_op `,` $dst_op `,` $event_id `]` attr-dict
@@ -1147,9 +1045,7 @@ def BarrierSyncOp : PTO_Op<"barrier_sync"> {
     A convenience barrier that specifies a SyncOpType instead of PIPE. The lowering
     pass maps the op type to the corresponding hardware pipe and emits `pto.barrier`.
   }];
-  let arguments = (ins
-    PTO_SyncOpTypeAttr:$op_type
-  );
+  let arguments = (ins PTO_SyncOpTypeAttr:$op_type);
   let results = (outs);
   let assemblyFormat = [{
     `[` $op_type `]` attr-dict
@@ -1178,476 +1074,41 @@ def SectionCubeOp : PTO_SectionOp<"section.cube">;
 def SectionVectorOp : PTO_SectionOp<"section.vector">;
 
 //===----------------------------------------------------------------------===//
-// Frontend TPUSH/TPOP Pipe Communication Ops
+// Tile Fusion Region Ops
 //===----------------------------------------------------------------------===//
 
-def AicInitializePipeOp : PTO_Op<"aic_initialize_pipe"> {
-  let summary = "Frontend Cube-kernel pipe initialization";
-
-  let arguments = (ins
-      I8Attr:$dir_mask,
-      I32Attr:$slot_size,
-      Optional<PtrType>:$gm_slot_buffer,
-      I32:$c2v_consumer_buf,
-      I32:$v2c_consumer_buf
-  );
-
-  let results = (outs);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `{` `dir_mask` `=` $dir_mask `,`
-        `slot_size` `=` $slot_size `}`
-    `(`
-      (`gm_slot_buffer` `=` $gm_slot_buffer^ `:` type($gm_slot_buffer) `,`)?
-      `c2v_consumer_buf` `=` $c2v_consumer_buf `:` type($c2v_consumer_buf) `,`
-      `v2c_consumer_buf` `=` $v2c_consumer_buf `:` type($v2c_consumer_buf)
-    `)`
-    attr-dict
-  }];
-}
-
-def AivInitializePipeOp : PTO_Op<"aiv_initialize_pipe"> {
-  let summary = "Frontend Vector-kernel pipe initialization";
-
-  let arguments = (ins
-      I8Attr:$dir_mask,
-      I32Attr:$slot_size,
-      Optional<PtrType>:$gm_slot_buffer,
-      I32:$c2v_consumer_buf,
-      I32:$v2c_consumer_buf
-  );
-
-  let results = (outs);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `{` `dir_mask` `=` $dir_mask `,`
-        `slot_size` `=` $slot_size `}`
-    `(`
-      (`gm_slot_buffer` `=` $gm_slot_buffer^ `:` type($gm_slot_buffer) `,`)?
-      `c2v_consumer_buf` `=` $c2v_consumer_buf `:` type($c2v_consumer_buf) `,`
-      `v2c_consumer_buf` `=` $v2c_consumer_buf `:` type($v2c_consumer_buf)
-    `)`
-    attr-dict
-  }];
-}
-
-def TPushToAivOp : PTO_TOp<"tpush_to_aiv"> {
-  let summary = "Frontend C2V producer push from Cube to Vector";
-
-  let arguments = (ins
-      PTODpsType:$tile,
-      I8Attr:$split
-  );
-
-  let results = (outs);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `(` $tile `:` qualified(type($tile)) `)`
-    `{` `split` `=` $split `}` attr-dict
-  }];
-}
-
-def TPushToAicOp : PTO_TOp<"tpush_to_aic"> {
-  let summary = "Frontend V2C producer push from Vector to Cube";
-
-  let arguments = (ins
-      PTODpsType:$tile,
-      I8Attr:$split
-  );
-
-  let results = (outs);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `(` $tile `:` qualified(type($tile)) `)`
-    `{` `split` `=` $split `}` attr-dict
-  }];
-}
-
-def TPopFromAicOp : PTO_TOp<"tpop_from_aic"> {
-  let summary = "Frontend C2V consumer pop in Vector kernel";
-
-  let arguments = (ins
-      I8Attr:$split
-  );
-
-  let results = (outs PTODpsType:$tile);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `{` `split` `=` $split `}` attr-dict `->` qualified(type($tile))
-  }];
-}
-
-def TPopFromAivOp : PTO_TOp<"tpop_from_aiv"> {
-  let summary = "Frontend V2C consumer pop in Cube kernel";
-
-  let arguments = (ins
-      I8Attr:$split
-  );
-
-  let results = (outs PTODpsType:$tile);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `{` `split` `=` $split `}` attr-dict `->` qualified(type($tile))
-  }];
-}
-
-def TFreeFromAicOp : PTO_TOp<"tfree_from_aic"> {
-  let summary = "Frontend C2V consumer free in Vector kernel";
-
-  let arguments = (ins
-      I8Attr:$split
-  );
-
-  let results = (outs);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `{` `split` `=` $split `}` attr-dict
-  }];
-}
-
-def TFreeFromAivOp : PTO_TOp<"tfree_from_aiv"> {
-  let summary = "Frontend V2C consumer free in Cube kernel";
-
-  let arguments = (ins
-      I8Attr:$split
-  );
-
-  let results = (outs);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `{` `split` `=` $split `}` attr-dict
-  }];
-}
-
-def ReserveBufferOp : PTO_Op<"reserve_buffer"> {
-  let summary = "Reserve a local consumer slot buffer";
-
-  let arguments = (ins
-      StrAttr:$name,
-      I32Attr:$size,
-      PTO_AddressSpaceAttr:$location,
-      BoolAttr:$autoAlloc,
-      OptionalAttr<I32Attr>:$base
-  );
-
-  let results = (outs I32:$addr);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `{` `name` `=` $name `,`
-        `size` `=` $size `,`
-        `location` `=` $location `,`
-        `auto` `=` $autoAlloc
-        (`,` `base` `=` $base^)?
-        `}` attr-dict `->` type($addr)
-  }];
-}
-
-def ImportReservedBufferOp : PTO_Op<"import_reserved_buffer"> {
-  let summary = "Import a peer reserved local consumer slot buffer";
-
-  let arguments = (ins
-      StrAttr:$name,
-      FlatSymbolRefAttr:$peer_func
-  );
-
-  let results = (outs I32:$addr);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `{` `name` `=` $name `,`
-        `peer_func` `=` $peer_func
-        `}` attr-dict `->` type($addr)
-  }];
-}
-
-//===----------------------------------------------------------------------===//
-// TPUSH/TPOP Pipe Communication Ops
-//===----------------------------------------------------------------------===//
-
-def InitializeL2G2LPipeOp : PTO_Op<"initialize_l2g2l_pipe", [
-    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Initialize a local-to-global-to-local pipe handle";
-
-  let arguments = (ins
-      I8Attr:$dir_mask,
-      I32Attr:$slot_size,
-      I32Attr:$slot_num,
-      OptionalAttr<I32Attr>:$local_slot_num,
-      OptionalAttr<I32Attr>:$flag_base,
-      AnyType:$gm_addr,
-      AnyType:$local_addr,
-      Optional<AnyType>:$peer_local_addr
-  );
-
-  let results = (outs PipeType:$pipe);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `{` `dir_mask` `=` $dir_mask `,`
-        `slot_size` `=` $slot_size `,`
-        `slot_num` `=` $slot_num
-        (`,` `local_slot_num` `=` $local_slot_num^)?
-        (`,` `flag_base` `=` $flag_base^)?
-        `}`
-    `(` $gm_addr `:` type($gm_addr) `,` $local_addr `:` type($local_addr)
-        (`,` $peer_local_addr^ `:` type($peer_local_addr))? `)`
-    attr-dict `->` qualified(type($pipe))
-  }];
-}
-
-def InitializeL2LPipeOp : PTO_Op<"initialize_l2l_pipe", [
-    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Initialize a local-to-local pipe handle";
-
-  let arguments = (ins
-      I8Attr:$dir_mask,
-      I32Attr:$slot_size,
-      I32Attr:$slot_num,
-      OptionalAttr<I32Attr>:$flag_base,
-      AnyType:$local_addr,
-      Optional<AnyType>:$peer_local_addr
-  );
-
-  let results = (outs PipeType:$pipe);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `{` `dir_mask` `=` $dir_mask `,`
-        `slot_size` `=` $slot_size `,`
-        `slot_num` `=` $slot_num
-        (`,` `flag_base` `=` $flag_base^)?
-        `}`
-    `(` $local_addr `:` type($local_addr)
-        (`,` $peer_local_addr^ `:` type($peer_local_addr))? `)`
-    attr-dict `->` qualified(type($pipe))
-  }];
-}
-
-def TPushOp : PTO_TOp<"tpush", [
-    OpPipeInterface,
-    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Push tile data through a unified pipe handle";
-
-  let arguments = (ins
-      PTODpsType:$tile,
-      PipeType:$pipe_handle,
-      I8Attr:$split
-  );
-
-  let results = (outs);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `(` $tile `,` $pipe_handle `:` qualified(type($tile)) `,` qualified(type($pipe_handle)) `)`
-    `{` `split` `=` $split `}` attr-dict
-  }];
-
-  let extraClassDeclaration = [{
-    ::mlir::pto::PIPE getPipe() {
-      auto getAddressSpace = [](Type ty) -> std::optional<::mlir::pto::AddressSpace> {
-        if (auto tb = ::mlir::dyn_cast<::mlir::pto::TileBufType>(ty)) {
-          if (auto as = ::mlir::dyn_cast_or_null<::mlir::pto::AddressSpaceAttr>(
-                  tb.getMemorySpace()))
-            return as.getAddressSpace();
-          return std::nullopt;
-        }
-        if (auto mr = ::mlir::dyn_cast<::mlir::MemRefType>(ty)) {
-          if (auto ms = mr.getMemorySpace()) {
-            if (auto as = ::mlir::dyn_cast<::mlir::pto::AddressSpaceAttr>(ms))
-              return as.getAddressSpace();
-          }
-          return std::nullopt;
-        }
-        return std::nullopt;
-      };
-
-      auto as = getAddressSpace(getTile().getType());
-      if (!as)
-        return ::mlir::pto::PIPE::PIPE_UNASSIGNED;
-      if (*as == ::mlir::pto::AddressSpace::ACC)
-        return ::mlir::pto::PIPE::PIPE_FIX;
-      if (*as == ::mlir::pto::AddressSpace::VEC)
-        return ::mlir::pto::PIPE::PIPE_MTE3;
-      return ::mlir::pto::PIPE::PIPE_UNASSIGNED;
-    }
-  }];
-}
-
-def DeclareTileOp : PTO_Op<"declare_tile", [Pure]> {
-  let summary = "Declare a tile value whose address will be assigned later";
-
-  let results = (outs PTODpsType:$tile);
-
-  let assemblyFormat = [{
-    attr-dict `->` qualified(type($tile))
-  }];
-}
-
-def DeclareEventIdArrayOp : PTO_Op<"declare_eventid_array"> {
-  let summary = "Declare a manual-only local event-id array";
+def FusionRegionOp : PTO_Op<"fusion_region", [SingleBlock]> {
+  let summary = "Structured region container for one scheduled tile fusion group";
   let description = [{
-    Declares a local array used to store dynamic event ids in manual sync code.
-    This is a frontend/EmitC convenience feature and is not intended to
-    participate in PlanMemory or automatic synchronization passes.
+    `pto.fusion_region` wraps one already-scheduled fusion group inside the
+    current function and exposes explicit escaping values as results.
+    The body is a lightweight single-block container and may implicitly capture
+    surrounding SSA values from the parent scope.
   }];
 
-  let results = (outs EventIdArrayType:$array);
-
+  let results = (outs Variadic<AnyType>:$outputs);
+  let regions = (region SizedRegion<1>:$body);
+  let hasVerifier = 1;
   let assemblyFormat = [{
-    attr-dict `->` qualified(type($array))
+    $body attr-dict `:` type(results)
   }];
 }
 
-def EventIdArrayGetOp : PTO_Op<"eventid_array_get"> {
-  let summary = "Read one element from a manual event-id array";
-
-  let arguments = (ins
-    EventIdArrayType:$array,
-    Index:$index
-  );
-  let results = (outs Index:$result);
-
-  let assemblyFormat = [{
-    $array `[` $index `]` attr-dict `:` qualified(type($array))
-  }];
-}
-
-def EventIdArraySetOp : PTO_Op<"eventid_array_set"> {
-  let summary = "Write one element into a manual event-id array";
-
-  let arguments = (ins
-    EventIdArrayType:$array,
-    Index:$index,
-    Index:$value
-  );
-  let results = (outs);
-
-  let assemblyFormat = [{
-    $array `[` $index `]` `,` $value attr-dict `:` qualified(type($array))
-  }];
-}
-
-def DeclareTileMemRefOp : PTO_Op<"declare_tile_memref", [Pure]> {
-  let summary = "Internal memref placeholder for a tile whose address is assigned later";
+def YieldOp : PTO_Op<"yield", [Terminator, ParentOneOf<["FusionRegionOp"]>]> {
+  let summary = "Terminate a pto.fusion_region and return its visible outputs";
   let description = [{
-    Internal lowering op used by PTOViewToMemref. This op does not allocate
-    storage; it only provides a memref-typed SSA handle so later passes can
-    attach tile metadata through pto.bind_tile before the address is filled by
-    pipe operations such as pto.tpop.
+    `pto.yield` is the dedicated terminator for `pto.fusion_region`. Its
+    operands enumerate the tile/value set that remains externally visible after
+    encapsulation. They define the region outputs in the same order as the
+    parent `pto.fusion_region` results, giving downstream passes a compact
+    summary of which internal tiles still escape the region boundary.
   }];
 
-  let results = (outs AnyMemRef:$result);
-
-  let assemblyFormat = [{
-    attr-dict `->` qualified(type($result))
-  }];
-}
-
-def TPopOp : PTO_TOp<"tpop", [
-    PTO_DpsInitOpInterface,
-    OpPipeInterface,
-    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Bind a declared consumer tile to the next FIFO slot";
-
-  let arguments = (ins
-      PTODpsType:$tile,
-      PipeType:$pipe_handle,
-      I8Attr:$split
-  );
-
+  let arguments = (ins Variadic<AnyType>:$values);
   let results = (outs);
   let hasVerifier = 1;
-
   let assemblyFormat = [{
-    `(` $tile `,` $pipe_handle `:` qualified(type($tile)) `,` qualified(type($pipe_handle)) `)`
-    `{` `split` `=` $split `}` attr-dict
-  }];
-
-  let extraClassDeclaration = [{
-    ::mlir::pto::PIPE getPipe() {
-      auto getAddressSpace = [](Type ty) -> std::optional<::mlir::pto::AddressSpace> {
-        if (auto tb = ::mlir::dyn_cast<::mlir::pto::TileBufType>(ty)) {
-          if (auto as = ::mlir::dyn_cast_or_null<::mlir::pto::AddressSpaceAttr>(
-                  tb.getMemorySpace()))
-            return as.getAddressSpace();
-          return std::nullopt;
-        }
-        if (auto mr = ::mlir::dyn_cast<::mlir::MemRefType>(ty)) {
-          if (auto ms = mr.getMemorySpace()) {
-            if (auto as = ::mlir::dyn_cast<::mlir::pto::AddressSpaceAttr>(ms))
-              return as.getAddressSpace();
-          }
-          return std::nullopt;
-        }
-        return std::nullopt;
-      };
-
-      auto isA5Target = [&]() -> bool {
-        auto moduleOp = getOperation()->getParentOfType<::mlir::ModuleOp>();
-        if (!moduleOp)
-          return false;
-
-        if (auto arch =
-                moduleOp->getAttrOfType<::mlir::StringAttr>("pto.target_arch")) {
-          if (arch.getValue().equals_insensitive("a5"))
-            return true;
-        }
-        return false;
-      };
-
-      auto as = getAddressSpace(getTile().getType());
-      if (!as)
-        return ::mlir::pto::PIPE::PIPE_UNASSIGNED;
-
-      switch (*as) {
-      case ::mlir::pto::AddressSpace::VEC:
-      case ::mlir::pto::AddressSpace::MAT:
-        return isA5Target() ? ::mlir::pto::PIPE::PIPE_S
-                            : ::mlir::pto::PIPE::PIPE_MTE2;
-      default:
-        break;
-      }
-      return ::mlir::pto::PIPE::PIPE_UNASSIGNED;
-    }
-
-    ::mlir::MutableOperandRange getDpsInitsMutable() { return getTileMutable(); }
-  }];
-}
-
-def TFreeOp : PTO_TOp<"tfree", [
-    OpPipeInterface,
-    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Release the current consumer slot for a pipe";
-
-  let arguments = (ins
-      PipeType:$pipe_handle,
-      I8Attr:$split
-  );
-
-  let results = (outs);
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `(` $pipe_handle `:` qualified(type($pipe_handle)) `)`
-    `{` `split` `=` $split `}` attr-dict
-  }];
-
-  let extraClassDeclaration = [{
-    ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_S; }
+    `(` $values `)` attr-dict `:` functional-type($values, results)
   }];
 }
 
@@ -1657,59 +1118,34 @@ def TFreeOp : PTO_TOp<"tfree", [
 
 def SetFlagOp : PTO_Op<"set_flag"> {
   let summary = "Set synchronization flag between pipes";
-  let arguments = (ins
-    PTO_PipeAttr:$src_pipe,
-    PTO_PipeAttr:$dst_pipe,
-    PTO_EventAttr:$event_id
-  );
+  let arguments = (ins PTO_PipeAttr:$src_pipe, PTO_PipeAttr:$dst_pipe,
+      PTO_EventAttr:$event_id);
   let results = (outs);
-  let assemblyFormat = [{
-    `[` $src_pipe `,` $dst_pipe `,` $event_id `]` attr-dict
+  let extraClassDeclaration = [{
+    void print(::mlir::OpAsmPrinter &p);
+    static ::mlir::ParseResult parse(::mlir::OpAsmParser &parser,
+                                     ::mlir::OperationState &result);
   }];
 }
 
 def WaitFlagOp : PTO_Op<"wait_flag"> {
   let summary = "Wait for synchronization flag";
-  let arguments = (ins
-    PTO_PipeAttr:$src_pipe,
-    PTO_PipeAttr:$dst_pipe,
-    PTO_EventAttr:$event_id
-  );
+  let arguments = (ins PTO_PipeAttr:$src_pipe, PTO_PipeAttr:$dst_pipe,
+      PTO_EventAttr:$event_id);
   let results = (outs);
-  let assemblyFormat = [{
-    `[` $src_pipe `,` $dst_pipe `,` $event_id `]` attr-dict
-  }];
-}
-
-def SetFlagDynOp : PTO_Op<"set_flag_dyn"> {
-  let summary = "Set synchronization flag between pipes (dynamic event id)";
-  let arguments = (ins
-    PTO_PipeAttr:$src_pipe,
-    PTO_PipeAttr:$dst_pipe,
-    Index:$event_id
-  );
-  let results = (outs);
-  let assemblyFormat = [{
-    `[` $src_pipe `,` $dst_pipe `,` $event_id `]` attr-dict
-  }];
-}
-
-def WaitFlagDynOp : PTO_Op<"wait_flag_dyn"> {
-  let summary = "Wait for synchronization flag (dynamic event id)";
-  let arguments = (ins
-    PTO_PipeAttr:$src_pipe,
-    PTO_PipeAttr:$dst_pipe,
-    Index:$event_id
-  );
-  let results = (outs);
-  let assemblyFormat = [{
-    `[` $src_pipe `,` $dst_pipe `,` $event_id `]` attr-dict
+  let extraClassDeclaration = [{
+    void print(::mlir::OpAsmPrinter &p);
+    static ::mlir::ParseResult parse(::mlir::OpAsmParser &parser,
+                                     ::mlir::OperationState &result);
   }];
 }
 
 //===----------------------------------------------------------------------===//
 // Buffer-ID Synchronization (A5)
 //===----------------------------------------------------------------------===//
+
+def PTO_PipeEndpointLikeAttr
+    : AnyAttrOf<[PTO_PipeEventTypeAttr, PTO_SyncOpTypeAttr, PTO_PipeAttr]>;
 
 def GetBufOp : PTO_Op<"get_buf"> {
   let summary = "Acquire a buffer-id token for a sync op type (A5)";
@@ -1726,18 +1162,17 @@ def GetBufOp : PTO_Op<"get_buf"> {
     This op is intended to be lowered to the CCEC builtin intrinsic `get_buf`.
   }];
 
-  let arguments = (ins
-    PTO_PipeEventTypeLikeAttr:$op_type,
-    I32Attr:$buf_id,
-    DefaultValuedAttr<I32Attr, "0">:$mode
-  );
+  let arguments = (ins PTO_PipeEndpointLikeAttr:$op_type, I32Attr:$buf_id,
+      DefaultValuedAttr<I32Attr, "0">:$mode);
 
   let results = (outs);
 
   let hasVerifier = 1;
 
-  let assemblyFormat = [{
-    `[` $op_type `,` $buf_id `]` attr-dict
+  let extraClassDeclaration = [{
+    void print(::mlir::OpAsmPrinter &p);
+    static ::mlir::ParseResult parse(::mlir::OpAsmParser &parser,
+                                     ::mlir::OperationState &result);
   }];
 }
 
@@ -1750,56 +1185,44 @@ def RlsBufOp : PTO_Op<"rls_buf"> {
     This op is intended to be lowered to the CCEC builtin intrinsic `rls_buf`.
   }];
 
-  let arguments = (ins
-    PTO_PipeEventTypeLikeAttr:$op_type,
-    I32Attr:$buf_id,
-    DefaultValuedAttr<I32Attr, "0">:$mode
-  );
+  let arguments = (ins PTO_PipeEndpointLikeAttr:$op_type, I32Attr:$buf_id,
+      DefaultValuedAttr<I32Attr, "0">:$mode);
 
   let results = (outs);
 
   let hasVerifier = 1;
 
-  let assemblyFormat = [{
-    `[` $op_type `,` $buf_id `]` attr-dict
+  let extraClassDeclaration = [{
+    void print(::mlir::OpAsmPrinter &p);
+    static ::mlir::ParseResult parse(::mlir::OpAsmParser &parser,
+                                     ::mlir::OperationState &result);
   }];
 }
 
 def SyncSetOp : PTO_Op<"sync.set"> {
-  let summary = "Set a synchronization signal (trigger) between cube and vector.";
+  let summary =
+      "Set a synchronization signal (trigger) between cube and vector.";
   let description = [{
     Sets a synchronization signal on the specified pipeline stage.
     Corresponds to `ffts_cross_core_sync` (A3) or `set_intra_block` (A5).
-    On A3, the optional `ffts_mode` attribute selects the first argument passed
-    to `getFFTSMsg`; if omitted, the legacy `FFTS_MODE_VAL` path is preserved.
   }];
 
-  let arguments = (ins
-    PTO_PipeAttr:$pipe,
-    OptionalAttr<I32Attr>:$event_id,
-    OptionalAttr<I32Attr>:$ffts_mode,
-    Optional<Index>:$event_id_dyn
-  );
+  let arguments = (ins PTO_PipeAttr:$pipe, I32Attr:$event_id);
 
-  let hasVerifier = 1;
-  let hasCustomAssemblyFormat = 1;
+  let assemblyFormat = "$pipe `,` $event_id attr-dict";
 }
 
 def SyncWaitOp : PTO_Op<"sync.wait"> {
-  let summary = "Wait for a synchronization signal (barrier) between cube and vector.";
+  let summary =
+      "Wait for a synchronization signal (barrier) between cube and vector.";
   let description = [{
     Waits for a synchronization signal on the specified pipeline stage.
     Corresponds to `wait_flag_dev` (A3) or `wait_intra_block` (A5).
   }];
 
-  let arguments = (ins
-    PTO_PipeAttr:$pipe,
-    OptionalAttr<I32Attr>:$event_id,
-    Optional<Index>:$event_id_dyn
-  );
+  let arguments = (ins PTO_PipeAttr:$pipe, I32Attr:$event_id);
 
-  let hasVerifier = 1;
-  let hasCustomAssemblyFormat = 1;
+  let assemblyFormat = "$pipe `,` $event_id attr-dict";
 }
 
 def BarrierOp : PTO_Op<"barrier"> {
@@ -1808,6 +1231,178 @@ def BarrierOp : PTO_Op<"barrier"> {
   let assemblyFormat = "$pipe attr-dict";
 }
 
+//===----------------------------------------------------------------------===//
+// SIMD Bridge Ops (tile -> simd lane semantics inside OP-Lib bodies)
+//===----------------------------------------------------------------------===//
+
+def SimdVecScopeOp : PTO_Op<"simd.vec_scope", [SingleBlock, NoTerminator]> {
+  let summary = "Annotate a region that must execute under __VEC_SCOPE__.";
+  let description = [{
+    This op is a codegen marker for A5 OP-Lib mixed IR.
+    During EmitC lowering it is converted to:
+      __VEC_SCOPE__ {
+        ...
+      }
+    The region should typically contain 1D/2D hardware loops and vector
+    arithmetic/memory instructions.
+  }];
+
+  let regions = (region SizedRegion<1>:$body);
+  let assemblyFormat = "$body attr-dict";
+}
+
+def SimdTileToMemrefOp : PTO_Op<"simd.tile_to_memref", [Pure]> {
+  let summary = "Bridge cast from tile_buf to memref in OP-Lib bodies.";
+  let description = [{
+    This op is the canonical bridge marker for OP-Lib templates to expose a
+    memref view from tile-like values while keeping external ABI as
+    !pto.tile_buf.
+    In tile_buf world, src is !pto.tile_buf and dst is the corresponding
+    memref bridge type.
+    After memref-world lowering, src may already be memref and this op remains
+    as a marker for backend lowering (EmitC) to materialize tile data access.
+  }];
+
+  let arguments = (ins TileBufOrMemRef:$src);
+
+  let results = (outs AnyMemRef:$dst);
+
+  let hasVerifier = 1;
+
+  let assemblyFormat = [{
+    $src attr-dict `:` qualified(type($src)) `to` type($dst)
+  }];
+}
+
+def SimdPredicateOp : PTO_Op<"simd.predicate", [Pure]> {
+  let summary = "Build SIMD lane predicate mask from active lane count.";
+
+  let arguments = (ins Index:$active_count);
+
+  let results = (outs AnyVector:$mask);
+
+  let hasVerifier = 1;
+
+  let assemblyFormat = [{
+    $active_count attr-dict `:` type($active_count) `->` type($mask)
+  }];
+}
+
+def SimdLoadOp : PTO_Op<"simd.load"> {
+  let summary = "Masked SIMD load from a linear memref offset.";
+
+  let arguments = (ins AnyMemRef:$src, Index:$offset, AnyVector:$mask);
+
+  let results = (outs AnyVector:$value);
+
+  let hasVerifier = 1;
+
+  let assemblyFormat = [{
+    $src `,` $offset `,` $mask attr-dict `:` type($src) `,` type($offset) `,` type($mask) `->` type($value)
+  }];
+}
+
+def SimdStoreOp : PTO_Op<"simd.store"> {
+  let summary = "Masked SIMD store to a linear memref offset.";
+
+  let arguments = (ins AnyVector:$value, AnyMemRef:$dst, Index:$offset,
+      AnyVector:$mask);
+
+  let results = (outs);
+
+  let hasVerifier = 1;
+
+  let assemblyFormat = [{
+    $value `,` $dst `,` $offset `,` $mask attr-dict `:` type($value) `,` type($dst) `,` type($offset) `,` type($mask)
+  }];
+}
+
+def SimdLoadPUOp : PTO_Op<"simd.load_pu"> {
+  let summary = "Masked SIMD load with post-update offset.";
+
+  let arguments = (ins AnyMemRef:$src, Index:$offset, AnyVector:$mask,
+      I64Attr:$step);
+
+  let results = (outs AnyVector:$value, Index:$next_offset);
+
+  let hasVerifier = 1;
+
+  let assemblyFormat = [{
+    $src `,` $offset `,` $mask attr-dict `:` type($src) `,` type($offset) `,` type($mask) `->` type($value) `,` type($next_offset)
+  }];
+}
+
+def SimdStorePUOp : PTO_Op<"simd.store_pu"> {
+  let summary = "Masked SIMD store with post-update offset.";
+
+  let arguments = (ins AnyVector:$value, AnyMemRef:$dst, Index:$offset,
+      AnyVector:$mask, I64Attr:$step);
+
+  let results = (outs Index:$next_offset);
+
+  let hasVerifier = 1;
+
+  let assemblyFormat = [{
+    $value `,` $dst `,` $offset `,` $mask attr-dict `:` type($value) `,` type($dst) `,` type($offset) `,` type($mask) `->` type($next_offset)
+  }];
+}
+
+def SimdReductionOp
+    : PTO_Op<"simd.reduction", [Pure, AllTypesMatch<["operand", "result"]>]> {
+  let summary = "A5 SIMD reduction marker that preserves vector result form.";
+  let description = [{
+    This op is an OP-Lib codegen marker for A5 hardware reduction instructions
+    whose architectural result stays in a vector register.
+    Unlike `vector.reduction`, this op does not force the IR into scalar result
+    semantics before EmitC lowering.
+  }];
+
+  let arguments = (ins AnyVector:$operand, StrAttr:$kind);
+
+  let results = (outs AnyVector:$result);
+
+  let hasVerifier = 1;
+
+  let assemblyFormat = [{
+    `<` $kind `>` `,` $operand attr-dict `:` type($operand) `->` type($result)
+  }];
+}
+
+def SimdStorePredicateOp : PTO_Op<"simd.store_predicate"> {
+  let summary = "A5 OP-Lib marker for packed predicate compare+store.";
+  let description = [{
+    Backend-only OP-Lib bridge op that compares a SIMD vector against either
+    another SIMD vector or a scalar under an active-lane count and writes the
+    packed predicate result to the destination tile/memref using the hardware
+    packed-mask store path.
+  }];
+
+  let arguments = (ins AnyVector:$lhs, AnyType:$rhs, TileBufOrMemRef:$dst,
+      Index:$linear_offset, Index:$active_count, PTO_CmpModeAttr:$cmpMode);
+
+  let results = (outs);
+
+  let hasVerifier = 1;
+
+  let assemblyFormat = [{
+    $lhs `,` $rhs `,` $dst `,` $linear_offset `,` $active_count attr-dict
+      `:` type($lhs) `,` type($rhs) `,` qualified(type($dst)) `,`
+         type($linear_offset) `,` type($active_count)
+  }];
+}
+
+// High-Level Mov: 值语义
+def MovOp
+    : PTO_Op<"mov", [SameOperandsAndResultType, // 输入输出类型相同 (!pto.tile
+                                                // -> !pto.tile)
+                     DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
+  let summary = "Move data between Cube and Vector domains.";
+  let arguments = (ins AnyType:$src);
+  let results = (outs AnyType:$result);
+
+  let assemblyFormat =
+      "$src attr-dict `:` qualified(type($src)) `->` qualified(type($result))";
+}
 
 //===----------------------------------------------------------------------===//
 // FFT Configuration Operation
@@ -1822,7 +1417,6 @@ def SetFFTsOp : PTO_Op<"set_ffts", [MemoryEffects<[MemRead, MemWrite]>]> {
 
   let hasVerifier = 1;
 }
-
 
 def PrintOp : PTO_Op<"print", [MemoryEffects<[MemRead, MemWrite]>]> {
   let summary = "Print debug: format string (attribute) and scalar value.";
@@ -1851,17 +1445,14 @@ def TrapOp : PTO_Op<"trap"> {
 
 // ---- tile-world TOp version (with 't') ----
 // pto.tmgather ins(%mem, %idx) outs(%dst) [ ...] -> tensor?
-def MGatherOp : PTO_TOp<"mgather", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Gather-load elements from memory into a tile using per-element indices (tile world, ins/outs).";
+def MGatherOp
+    : PTO_TOp<
+          "mgather", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "Gather-load elements from memory into a tile using "
+                "per-element indices (tile world, ins/outs).";
 
-  let arguments = (ins
-    PTODpsType:$mem,
-    PTODpsType:$idx,
-    PTODpsType:$dst);
+  let arguments = (ins PTODpsType:$mem, PTODpsType:$idx, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -1880,22 +1471,16 @@ def MGatherOp : PTO_TOp<"mgather", [
   }];
 }
 
-
-
 // ---- tile-world TOp version ----
 // pto.tsetval ins(%offset, %val) outs(%dst) : PTODpsType, index, T
-def TSetValOp : PTO_TOp<"tsetval", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Write a scalar value into a single element of dst at offset (tile world, ins/outs).";
+def TSetValOp
+    : PTO_TOp<
+          "tsetval", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "Write a scalar value into a single element of dst at offset "
+                "(tile world, ins/outs).";
 
-  let arguments = (ins
-    PTODpsType:$dst,
-    Index:$offset,
-    ScalarType:$val
-  );
+  let arguments = (ins PTODpsType:$dst, Index:$offset, ScalarType:$val);
 
   let results = (outs);
 
@@ -1916,16 +1501,13 @@ def TSetValOp : PTO_TOp<"tsetval", [
 
 // ---- tile-world TOp version ----
 // pto.tgetval ins(%src, %offset) outs(%dst) : PTODpsType, index -> T
-def TGetValOp : PTO_TOp<"tgetval", [
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Read a single element from tile-like src at offset into a scalar (tile world, ins/outs).";
+def TGetValOp
+    : PTO_TOp<"tgetval", [OpPipeInterface, DeclareOpInterfaceMethods<
+                                               MemoryEffectsOpInterface>]> {
+  let summary = "Read a single element from tile-like src at offset into a "
+                "scalar (tile world, ins/outs).";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    Index:$offset
-  );
+  let arguments = (ins PTODpsType:$src, Index:$offset);
 
   let results = (outs ScalarType:$dst);
 
@@ -1943,20 +1525,17 @@ def TGetValOp : PTO_TOp<"tgetval", [
   }];
 }
 
-
 // ---- tile-world TOp version (with 't') ----
 // pto.mscatter ins(%src, %idx) outs(%mem) [ ...]
-def MScatterOp : PTO_TOp<"mscatter", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Scatter-store elements from a tile into memory using per-element indices (tile world, ins/outs).";
+def MScatterOp
+    : PTO_TOp<
+          "mscatter", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "Scatter-store elements from a tile into memory using "
+                "per-element indices (tile world, ins/outs).";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$idx,
-    PTODpsType:$mem               // outs target
+  let arguments = (ins PTODpsType:$src, PTODpsType:$idx,
+      PTODpsType:$mem // outs target
   );
 
   let results = (outs);
@@ -1980,22 +1559,18 @@ def MScatterOp : PTO_TOp<"mscatter", [
 // PTO_TOPs(Tilebuffer, DPS)
 //===----------------------------------------------------------------------===//
 
-def TAbsOp : PTO_TOp<"tabs", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TAbsOp
+    : PTO_TOp<"tabs", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise absolute value of a tile ";
   let description = [{
     For each element (i, j): dst[i,j] = |src[i,j]|.
   }];
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
-  let results = (outs); 
+  let results = (outs);
 
   let assemblyFormat = [{
     `ins` `(` $src `:` qualified(type($src)) `)` `outs` `(` $dst `:` qualified(type($dst) ) `)`
@@ -2012,21 +1587,16 @@ def TAbsOp : PTO_TOp<"tabs", [
   }];
 }
 
-def TAddOp : PTO_TOp<"tadd", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TAddOp
+    : PTO_TOp<"tadd", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise add of two tiles ";
   let description = [{
     For each element (i, j): dst[i,j] = src0[i,j] + src1[i,j].
   }];
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2049,22 +1619,17 @@ def TAddOp : PTO_TOp<"tadd", [
   }];
 }
 
-def TAddCOp : PTO_TOp<"taddc", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TAddCOp
+    : PTO_TOp<"taddc", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise ternary add of tiles ";
   let description = [{
     For each element (i, j): dst[i,j] = src0[i,j] + src1[i,j] + src2[i,j].
   }];
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$src2,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$src2,
+      PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2083,22 +1648,17 @@ def TAddCOp : PTO_TOp<"taddc", [
   }];
 }
 
-def TAddSOp : PTO_TOp<"tadds", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TAddSOp
+    : PTO_TOp<"tadds", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise add a scalar to a tile ";
   let description = [{
     For each element (i, j): dst[i,j] = src[i,j] + scalar.
     Tile operands are tilebuffers; scalar is a builtin scalar type (e.g. f32).
   }];
 
-  let arguments = (ins
-    PTODpsType:$src,
-    ScalarType:$scalar,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, ScalarType:$scalar, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2116,18 +1676,13 @@ def TAddSOp : PTO_TOp<"tadds", [
   }];
 }
 
-def TAddSCOp : PTO_TOp<"taddsc", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TAddSCOp
+    : PTO_TOp<"taddsc", [PTO_DpsInitOpInterface, OpPipeInterface,
+                         DeclareOpInterfaceMethods<OpLibOpInterface>,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "dst = src0 + scalar + src1 ";
-  let arguments = (ins
-    PTODpsType:$src0,
-    ScalarType:$scalar,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, ScalarType:$scalar, PTODpsType:$src1,
+      PTODpsType:$dst);
   let results = (outs);
 
   let assemblyFormat = [{
@@ -2144,12 +1699,10 @@ def TAddSCOp : PTO_TOp<"taddsc", [
   }];
 }
 
-
-def TAndOp : PTO_TOp<"tand", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TAndOp
+    : PTO_TOp<"tand", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TAND(dst, src0, src1) bitwise-and on tiles";
   let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
   let results = (outs);
@@ -2168,11 +1721,10 @@ def TAndOp : PTO_TOp<"tand", [
   }];
 }
 
-def TConcatOp: PTO_TOp<"tconcat", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TConcatOp
+    : PTO_TOp<
+          "tconcat", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TCONCAT: Concatenate two tiles along the column dimension.";
   let description = [{
     Semantics (per row):
@@ -2182,11 +1734,7 @@ def TConcatOp: PTO_TOp<"tconcat", [
     Constraints are implementation-defined; see verifier for current checks.
   }];
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2204,13 +1752,13 @@ def TConcatOp: PTO_TOp<"tconcat", [
   }];
 }
 
-def TAndSOp : PTO_TOp<"tands", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TAndSOp
+    : PTO_TOp<"tands", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TANDS(dst, src, scalar) bitwise-and tile with scalar";
-  let arguments = (ins PTODpsType:$src, AnySignlessInteger:$scalar, PTODpsType:$dst);
+  let arguments = (ins PTODpsType:$src, AnySignlessInteger:$scalar,
+      PTODpsType:$dst);
   let results = (outs);
 
   let assemblyFormat = [{
@@ -2227,19 +1775,13 @@ def TAndSOp : PTO_TOp<"tands", [
   }];
 }
 
-
-def TCIOp : PTO_TOp<"tci", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TCIOp
+    : PTO_TOp<"tci", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Generate contiguous integer sequence into dst tile.";
 
-  let arguments = (ins
-    AnyInteger:$S,
-    PTODpsType:$dst,
-    DefaultValuedAttr<BoolAttr, "false">:$descending
-  );
+  let arguments = (ins AnyInteger:$S, PTODpsType:$dst,
+      DefaultValuedAttr<BoolAttr, "false">:$descending);
   let results = (outs);
 
   let assemblyFormat = [{
@@ -2257,19 +1799,14 @@ def TCIOp : PTO_TOp<"tci", [
   }];
 }
 
-def TCmpOp : PTO_TOp<"tcmp", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TCmpOp
+    : PTO_TOp<"tcmp", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Compare two tiles and write a packed predicate mask";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst,
-    OptionalAttr<PTO_CmpModeAttr>:$cmpMode
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst,
+      OptionalAttr<PTO_CmpModeAttr>:$cmpMode);
   let results = (outs);
 
   let assemblyFormat = [{
@@ -2279,8 +1816,8 @@ def TCmpOp : PTO_TOp<"tcmp", [
     `outs` `(` $dst `:` qualified(type($dst) ) `)`   
   }];
 
-   let builders = [
-    OpBuilder<(ins "TypeRange":$res, "Value":$src0, "Value":$src1, "Value":$dst), [{
+  let builders = [OpBuilder<
+      (ins "TypeRange":$res, "Value":$src0, "Value":$src1, "Value":$dst), [{
       build($_builder, $_state, res, src0, src1, dst, /*cmpMode=*/nullptr); 
     }]>];
 
@@ -2292,19 +1829,16 @@ def TCmpOp : PTO_TOp<"tcmp", [
   }];
 }
 
-def TCmpSOp : PTO_TOp<"tcmps", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Compare scalar value against a tile and write a packed predicate mask";
+def TCmpSOp
+    : PTO_TOp<"tcmps", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary =
+      "Compare scalar value against a tile and write a packed predicate mask";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    ScalarType:$scalar,
-    DefaultValuedAttr<PTO_CmpModeAttr, "::mlir::pto::CmpMode::EQ">:$cmpMode,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, ScalarType:$scalar,
+      DefaultValuedAttr<PTO_CmpModeAttr, "::mlir::pto::CmpMode::EQ">:$cmpMode,
+      PTODpsType:$dst);
 
   let results = (outs);
   let hasVerifier = 1;
@@ -2323,17 +1857,14 @@ def TCmpSOp : PTO_TOp<"tcmps", [
   }];
 }
 
-def TColExpandOp : PTO_TOp<"tcolexpand", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TColExpandOp
+    : PTO_TOp<
+          "tcolexpand", [PTO_DpsInitOpInterface, OpPipeInterface,
+                         DeclareOpInterfaceMethods<OpLibOpInterface>,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Broadcast src(0, j) to all rows in column j ";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2351,18 +1882,14 @@ def TColExpandOp : PTO_TOp<"tcolexpand", [
   }];
 }
 
-def TColExpandMulOp : PTO_TOp<"tcolexpandmul", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Column-wise broadcast multiply: multiply each element of src0 by a per-column scalar vector src1 ";
+def TColExpandMulOp
+    : PTO_TOp<"tcolexpandmul", [PTO_DpsInitOpInterface, OpPipeInterface,
+                                DeclareOpInterfaceMethods<
+                                    MemoryEffectsOpInterface>]> {
+  let summary = "Column-wise broadcast multiply: multiply each element of src0 "
+                "by a per-column scalar vector src1 ";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2380,18 +1907,14 @@ def TColExpandMulOp : PTO_TOp<"tcolexpandmul", [
   }];
 }
 
-def TColExpandDivOp : PTO_TOp<"tcolexpanddiv", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Column-wise broadcast divide: divide each element of src0 by a per-column scalar vector src1 ";
+def TColExpandMaxOp
+    : PTO_TOp<"tcolexpandmax", [PTO_DpsInitOpInterface, OpPipeInterface,
+                                DeclareOpInterfaceMethods<
+                                    MemoryEffectsOpInterface>]> {
+  let summary = "Column-wise broadcast max: take max(src0, src1) using a "
+                "per-column scalar vector src1 ";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2409,18 +1932,14 @@ def TColExpandDivOp : PTO_TOp<"tcolexpanddiv", [
   }];
 }
 
-def TColExpandSubOp : PTO_TOp<"tcolexpandsub", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Column-wise broadcast subtract: subtract a per-column scalar vector src1 from src0 ";
+def TColExpandMinOp
+    : PTO_TOp<"tcolexpandmin", [PTO_DpsInitOpInterface, OpPipeInterface,
+                                DeclareOpInterfaceMethods<
+                                    MemoryEffectsOpInterface>]> {
+  let summary = "Column-wise broadcast min: take min(src0, src1) using a "
+                "per-column scalar vector src1 ";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2438,75 +1957,14 @@ def TColExpandSubOp : PTO_TOp<"tcolexpandsub", [
   }];
 }
 
-def TColExpandMaxOp : PTO_TOp<"tcolexpandmax", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Column-wise broadcast max: take max(src0, src1) using a per-column scalar vector src1 ";
-
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
-
-  let results = (outs);
-
-  let hasVerifier = 1;
-
-  let extraClassDeclaration = [{
-    ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
-    ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
-  }];
-
-  let assemblyFormat = [{
-    `ins` `(` $src0 `,` $src1 `:` qualified(type($src0)) `,` qualified(type($src1)) `)`
-    `outs` `(` $dst `:` qualified(type($dst) ) `)`
-    attr-dict
-  }];
-}
-
-def TColExpandMinOp : PTO_TOp<"tcolexpandmin", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Column-wise broadcast min: take min(src0, src1) using a per-column scalar vector src1 ";
-
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
-
-  let results = (outs);
-
-  let hasVerifier = 1;
-
-  let extraClassDeclaration = [{
-    ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
-    ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
-  }];
-
-  let assemblyFormat = [{
-    `ins` `(` $src0 `,` $src1 `:` qualified(type($src0)) `,` qualified(type($src1)) `)`
-    `outs` `(` $dst `:` qualified(type($dst) ) `)`
-    attr-dict
-  }];
-}
-
-def TColMaxOp : PTO_TOp<"tcolmax", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TColMaxOp
+    : PTO_TOp<
+          "tcolmax", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<OpLibOpInterface>,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Reduce each column by taking the maximum across rows ";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2524,17 +1982,14 @@ def TColMaxOp : PTO_TOp<"tcolmax", [
   }];
 }
 
-def TColMinOp : PTO_TOp<"tcolmin", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TColMinOp
+    : PTO_TOp<
+          "tcolmin", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<OpLibOpInterface>,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Reduce each column by taking the minimum across rows ";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2552,19 +2007,16 @@ def TColMinOp : PTO_TOp<"tcolmin", [
   }];
 }
 
-def TColSumOp : PTO_TOp<"tcolsum", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Reduce each column by summing across rows (tilebuf-based, explicit tmp)";
+def TColSumOp
+    : PTO_TOp<
+          "tcolsum", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<OpLibOpInterface>,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary =
+      "Reduce each column by summing across rows (tilebuf-based, explicit tmp)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    Optional<PTODpsType>:$tmp,
-    PTODpsType:$dst,
-    DefaultValuedOptionalAttr<BoolAttr, "false">:$isBinary
-  );
+  let arguments = (ins PTODpsType:$src, Optional<PTODpsType>:$tmp,
+      PTODpsType:$dst, DefaultValuedOptionalAttr<BoolAttr, "false">:$isBinary);
 
   let results = (outs);
 
@@ -2580,18 +2032,14 @@ def TColSumOp : PTO_TOp<"tcolsum", [
   }];
 }
 
-def TCvtOp : PTO_TOp<"tcvt", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TCvtOp
+    : PTO_TOp<"tcvt", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise type conversion with rounding mode (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst,
-    DefaultValuedAttr<PTO_RoundModeAttr, "::mlir::pto::RoundMode::CAST_RINT">:$rmode
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst,
+      DefaultValuedAttr<PTO_RoundModeAttr,
+                        "::mlir::pto::RoundMode::CAST_RINT">:$rmode);
 
   let results = (outs);
   let hasVerifier = 1;
@@ -2609,22 +2057,17 @@ def TCvtOp : PTO_TOp<"tcvt", [
   }];
 }
 
-def TDivOp : PTO_TOp<"tdiv", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TDivOp
+    : PTO_TOp<"tdiv", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise division of two tiles (tilebuf, DPS)";
   let description = [{
     For each element (i, j): dst[i,j] = src0[i,j] / src1[i,j].
     Division-by-zero behavior is target-defined.
   }];
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2640,21 +2083,15 @@ def TDivOp : PTO_TOp<"tdiv", [
     `outs` `(` $dst `:` qualified(type($dst) ) `)`
     attr-dict
   }];
-
 }
 
-def TDivSOp : PTO_TOp<"tdivs", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TDivSOp
+    : PTO_TOp<"tdivs", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise division with a scalar (tilebuf, DPS)";
 
-  let arguments = (ins
-    AnyType:$src,
-    ScalarType:$scalar,
-    PTODpsType:$dst
-  );
+  let arguments = (ins AnyType:$src, ScalarType:$scalar, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2666,20 +2103,15 @@ def TDivSOp : PTO_TOp<"tdivs", [
     ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
     ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
   }];
-
 }
 
-def TExpOp : PTO_TOp<"texp", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TExpOp
+    : PTO_TOp<"texp", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise exponential (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2697,17 +2129,14 @@ def TExpOp : PTO_TOp<"texp", [
   }];
 }
 
-def TExpandsOp : PTO_TOp<"texpands", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TExpandsOp
+    : PTO_TOp<
+          "texpands", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Broadcast scalar into dst (tilebuf, DPS)";
 
-  let arguments = (ins
-    ScalarType:$scalar,
-    PTODpsType:$dst
-  );
+  let arguments = (ins ScalarType:$scalar, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2725,19 +2154,14 @@ def TExpandsOp : PTO_TOp<"texpands", [
   }];
 }
 
-def TExtractOp : PTO_TOp<"textract", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TExtractOp
+    : PTO_TOp<
+          "textract", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Extract sub-tile window from src into dst (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    Index:$indexRow,
-    Index:$indexCol,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, Index:$indexRow, Index:$indexCol,
+      PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2750,79 +2174,22 @@ def TExtractOp : PTO_TOp<"textract", [
   }];
 
   let extraClassDeclaration = [{
-    ::mlir::pto::PIPE getPipe() {
-      // Align with pto-isa TEXTRACT op classes:
-      //   - TEXTRACT_M2LR : MAT -> LEFT/RIGHT (and scaling-like targets) (MTE1)
-      //   - TEXTRACT_V2M  : VEC -> MAT       (FIX)
-      //   - TEXTRACT_A2M  : ACC -> MAT       (FIX)
-      // For pure UB slices (VEC -> VEC), treat as vector pipe.
-      auto getASFromType = [](Type ty)
-          -> std::optional<::mlir::pto::AddressSpace> {
-        if (auto tb = llvm::dyn_cast<::mlir::pto::TileBufType>(ty)) {
-          if (auto as = llvm::dyn_cast_or_null<::mlir::pto::AddressSpaceAttr>(
-                  tb.getMemorySpace()))
-            return as.getAddressSpace();
-          return std::nullopt;
-        }
-        if (auto mr = llvm::dyn_cast<::mlir::MemRefType>(ty)) {
-          if (auto ms = mr.getMemorySpace()) {
-            if (auto as =
-                    llvm::dyn_cast<::mlir::pto::AddressSpaceAttr>(ms))
-              return as.getAddressSpace();
-          }
-          return std::nullopt;
-        }
-        return std::nullopt;
-      };
-
-      auto sOpt = getASFromType(getSrc().getType());
-      auto dOpt = getASFromType(getDst().getType());
-      if (!sOpt.has_value() || !dOpt.has_value())
-        return ::mlir::pto::PIPE::PIPE_V;
-
-      const auto s = sOpt.value();
-      const auto d = dOpt.value();
-
-      if (s == ::mlir::pto::AddressSpace::MAT &&
-          (d == ::mlir::pto::AddressSpace::LEFT ||
-           d == ::mlir::pto::AddressSpace::RIGHT ||
-           d == ::mlir::pto::AddressSpace::BIAS ||
-           d == ::mlir::pto::AddressSpace::SCALING)) {
-        return ::mlir::pto::PIPE::PIPE_MTE1;
-      }
-
-      if ((s == ::mlir::pto::AddressSpace::VEC &&
-           d == ::mlir::pto::AddressSpace::MAT) ||
-          (s == ::mlir::pto::AddressSpace::ACC &&
-           d == ::mlir::pto::AddressSpace::MAT)) {
-        return ::mlir::pto::PIPE::PIPE_FIX;
-      }
-
-      if (s == ::mlir::pto::AddressSpace::VEC &&
-          d == ::mlir::pto::AddressSpace::VEC) {
-        return ::mlir::pto::PIPE::PIPE_V;
-      }
-
-      // Default to vector pipe for unmatched combinations.
-      return ::mlir::pto::PIPE::PIPE_V;
-    }
+    // TEXTRACT moves data between memory domains (L1/cbuf -> L0A/L0B/L0C),
+    // which is executed by the MTE1 pipeline.
+    ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_MTE1; }
     ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
   }];
 }
 
-def TInsertOp : PTO_TOp<"tinsert", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Insert src sub-tile into dst at (indexRow, indexCol) (tilebuf, DPS)";
+def TInsertOp
+    : PTO_TOp<
+          "tinsert", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary =
+      "Insert src sub-tile into dst at (indexRow, indexCol) (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    Index:$indexRow,
-    Index:$indexCol,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, Index:$indexRow, Index:$indexCol,
+      PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2836,7 +2203,6 @@ def TInsertOp : PTO_TOp<"tinsert", [
 
   let extraClassDeclaration = [{
     // TINSERT runs on different pipes depending on target/path:
-    // - A5 Vec(UB)->Vec(UB): PIPE_V  (ND_VEC path).
     // - A5 Vec(UB)->Mat(L1): PIPE_MTE3 (custom UB->L1 copy path).
     // - Acc->Mat (A2/A3/A5 regular path): PIPE_FIX.
     ::mlir::pto::PIPE getPipe() {
@@ -2882,10 +2248,6 @@ def TInsertOp : PTO_TOp<"tinsert", [
       auto dOpt = getASFromType(getDst().getType());
       if (isA5Target() && sOpt.has_value() && dOpt.has_value() &&
           sOpt.value() == ::mlir::pto::AddressSpace::VEC &&
-          dOpt.value() == ::mlir::pto::AddressSpace::VEC)
-        return ::mlir::pto::PIPE::PIPE_V;
-      if (isA5Target() && sOpt.has_value() && dOpt.has_value() &&
-          sOpt.value() == ::mlir::pto::AddressSpace::VEC &&
           dOpt.value() == ::mlir::pto::AddressSpace::MAT)
         return ::mlir::pto::PIPE::PIPE_MTE3;
 
@@ -2896,17 +2258,14 @@ def TInsertOp : PTO_TOp<"tinsert", [
   }];
 }
 
-def TFillPadOp : PTO_TOp<"tfillpad", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Copy src into dst and fill padded elements using dst PadVal (tilebuf, DPS)";
+def TFillPadOp
+    : PTO_TOp<
+          "tfillpad", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "Copy src into dst and fill padded elements using dst PadVal "
+                "(tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2924,17 +2283,14 @@ def TFillPadOp : PTO_TOp<"tfillpad", [
   }];
 }
 
-def TFillPadExpandOp : PTO_TOp<"tfillpad_expand", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Copy src into dst and fill padded elements using dst PadVal, allowing dst to be larger (tilebuf, DPS)";
+def TFillPadExpandOp
+    : PTO_TOp<"tfillpad_expand", [PTO_DpsInitOpInterface, OpPipeInterface,
+                                  DeclareOpInterfaceMethods<
+                                      MemoryEffectsOpInterface>]> {
+  let summary = "Copy src into dst and fill padded elements using dst PadVal, "
+                "allowing dst to be larger (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -2952,54 +2308,37 @@ def TFillPadExpandOp : PTO_TOp<"tfillpad_expand", [
   }];
 }
 
-def TGatherOp : PTO_TOp<"tgather", [
-  AttrSizedOperandSegments,
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Gather/select elements using index+tmp, scalar-compare+tmp, or a mask pattern (tilebuf, DPS)";
+def TGatherOp
+    : PTO_TOp<
+          "tgather", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "Gather/select elements using an index tile or a mask pattern "
+                "(tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst,
-    Optional<PTODpsType>:$cdst,
-    Optional<PTODpsType>:$indices,
-    Optional<PTODpsType>:$tmp,
-    Optional<ScalarType>:$kValue,
-    OptionalAttr<PTO_MaskPatternAttr>:$maskPattern,
-    OptionalAttr<PTO_CmpModeAttr>:$cmpMode,
-    OptionalAttr<I32Attr>:$offset
-  );
+  // --- operands (DPS): src0 + optional indices + outs(dst) ---
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst,
+      Optional<PTODpsType>:$indices,
+      OptionalAttr<PTO_MaskPatternAttr>:$maskPattern);
 
+  // --- DPS op: no SSA results ---
   let results = (outs);
 
   let hasVerifier = 1;
   let hasCustomAssemblyFormat = 1;
 
   let extraClassDeclaration = [{
-    bool hasCompareForm() { return static_cast<bool>(getCdst()) || static_cast<bool>(getKValue()); }
-    bool hasIndexForm() { return static_cast<bool>(getIndices()); }
-    bool hasMaskForm() { return static_cast<bool>(getMaskPatternAttr()); }
     ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
-    ::mlir::MutableOperandRange getDpsInitsMutable() {
-      return ::mlir::MutableOperandRange(getOperation(), 1, 1 + (getCdst() ? 1 : 0));
-    }
+    ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
   }];
 }
 
-def TGatherBOp : PTO_TOp<"tgatherb", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TGatherBOp
+    : PTO_TOp<
+          "tgatherb", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Gather elements using byte offsets (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$offsets,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$offsets, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3017,17 +2356,13 @@ def TGatherBOp : PTO_TOp<"tgatherb", [
   }];
 }
 
-def TLogOp : PTO_TOp<"tlog", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TLogOp
+    : PTO_TOp<"tlog", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise natural logarithm (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3045,18 +2380,13 @@ def TLogOp : PTO_TOp<"tlog", [
   }];
 }
 
-def TLReluOp : PTO_TOp<"tlrelu", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TLReluOp
+    : PTO_TOp<"tlrelu", [PTO_DpsInitOpInterface, OpPipeInterface,
+                         DeclareOpInterfaceMethods<OpLibOpInterface>,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Leaky ReLU with a scalar slope (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    F32:$slope,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, F32:$slope, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3074,18 +2404,13 @@ def TLReluOp : PTO_TOp<"tlrelu", [
   }];
 }
 
-def TMaxOp : PTO_TOp<"tmax", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TMaxOp
+    : PTO_TOp<"tmax", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise maximum of two tiles (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3103,18 +2428,13 @@ def TMaxOp : PTO_TOp<"tmax", [
   }];
 }
 
-def TMaxSOp : PTO_TOp<"tmaxs", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TMaxSOp
+    : PTO_TOp<"tmaxs", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise max of a tile and a scalar (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    ScalarType:$scalar,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, AnyType:$scalar, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3132,18 +2452,13 @@ def TMaxSOp : PTO_TOp<"tmaxs", [
   }];
 }
 
-def TMinOp : PTO_TOp<"tmin", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TMinOp
+    : PTO_TOp<"tmin", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise minimum of two tiles (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3161,18 +2476,13 @@ def TMinOp : PTO_TOp<"tmin", [
   }];
 }
 
-def TMinSOp : PTO_TOp<"tmins", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TMinSOp
+    : PTO_TOp<"tmins", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Elementwise minimum of a tile and a scalar (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    ScalarType:$scalar,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, AnyType:$scalar, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3190,18 +2500,13 @@ def TMinSOp : PTO_TOp<"tmins", [
   }];
 }
 
-def TMovFPOp : PTO_TOp<"tmov.fp", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TMovFPOp
+    : PTO_TOp<
+          "tmov.fp", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TMOV_FP: move/convert using fp (scaling) tile (tilebuf, DPS)";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$fp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$fp, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3221,21 +2526,18 @@ def TMovFPOp : PTO_TOp<"tmov.fp", [
   }];
 }
 
-def TMrgSortOp: PTO_TOp<"tmrgsort", [
-  AttrSizedOperandSegments,
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TMRGSORT: Merge sort (format1: ins(src,blockLen) out(dst); format2: ins(src0..src3) outs(dst,tmp,executed)).";
+def TMrgSortOp
+    : PTO_TOp<
+          "tmrgsort", [AttrSizedOperandSegments, PTO_DpsInitOpInterface,
+                       OpPipeInterface,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "TMRGSORT: Merge sort (format1: ins(src,blockLen) out(dst); "
+                "format2: ins(src0..src3) outs(dst,tmp,executed)).";
 
-  let arguments = (ins
-    Variadic<PTODpsType>:$srcs,
-    Optional<AnyInteger>:$blockLen,
-    Variadic<PTODpsType>:$dsts,
-    Optional<AnyType>:$excuted,
-    DefaultValuedAttr<BoolAttr, "false">:$exhausted
-  );
+  let arguments = (ins Variadic<PTODpsType>:$srcs,
+      Optional<AnyInteger>:$blockLen, Variadic<PTODpsType>:$dsts,
+      Optional<AnyType>:$excuted,
+      DefaultValuedAttr<BoolAttr, "false">:$exhausted);
 
   let results = (outs);
 
@@ -3254,18 +2556,13 @@ def TMrgSortOp: PTO_TOp<"tmrgsort", [
   }];
 }
 
-def TMulOp: PTO_TOp<"tmul", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TMulOp
+    : PTO_TOp<"tmul", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TMUL: Elementwise multiply of two tiles.";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3287,18 +2584,13 @@ def TMulOp: PTO_TOp<"tmul", [
 // PTOOps.td  (add TMULS DPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TMulSOp: PTO_TOp<"tmuls", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TMulSOp
+    : PTO_TOp<"tmuls", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TMULS: Elementwise multiply a tile by a scalar.";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    ScalarType:$scalar,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, ScalarType:$scalar, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3319,17 +2611,13 @@ def TMulSOp: PTO_TOp<"tmuls", [
 // PTOOps.td  (add TNEG TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TNegOp: PTO_TOp<"tneg", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TNegOp
+    : PTO_TOp<"tneg", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TNEG: Elementwise negation of a tile.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3350,17 +2638,13 @@ def TNegOp: PTO_TOp<"tneg", [
 // PTOOps.td  (add TNOT TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TNotOp: PTO_TOp<"tnot", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TNotOp
+    : PTO_TOp<"tnot", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TNOT: Elementwise bitwise NOT of a tile.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3381,18 +2665,13 @@ def TNotOp: PTO_TOp<"tnot", [
 // PTOOps.td  (add TOR TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TOrOp: PTO_TOp<"tor", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TOrOp
+    : PTO_TOp<"tor", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<OpLibOpInterface>,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TOR: Elementwise bitwise OR of two tiles.";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3413,18 +2692,14 @@ def TOrOp: PTO_TOp<"tor", [
 // PTOOps.td  (add TORS TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TOrSOp: PTO_TOp<"tors", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TOrSOp
+    : PTO_TOp<"tors", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TORS: Elementwise bitwise OR of a tile and a scalar.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    AnySignlessInteger:$scalar,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, AnySignlessInteger:$scalar,
+      PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3445,18 +2720,15 @@ def TOrSOp: PTO_TOp<"tors", [
 // PTOOps.td  (add TPARTADD TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TPartAddOp: PTO_TOp<"tpartadd", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TPARTADD: Partial elementwise add with implementation-defined handling of mismatched valid regions.";
+def TPartAddOp
+    : PTO_TOp<
+          "tpartadd", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "TPARTADD: Partial elementwise add with implementation-defined "
+                "handling of mismatched valid regions.";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3477,18 +2749,15 @@ def TPartAddOp: PTO_TOp<"tpartadd", [
 // PTOOps.td  (add TPARTMAX TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TPartMaxOp: PTO_TOp<"tpartmax", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Partial elementwise max with implementation-defined handling of mismatched valid regions.";
+def TPartMaxOp
+    : PTO_TOp<
+          "tpartmax", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "Partial elementwise max with implementation-defined handling "
+                "of mismatched valid regions.";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3509,18 +2778,15 @@ def TPartMaxOp: PTO_TOp<"tpartmax", [
 // PTOOps.td  (add TPARTMIN TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TPartMinOp: PTO_TOp<"tpartmin", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Partial elementwise min with implementation-defined handling of mismatched valid regions.";
+def TPartMinOp
+    : PTO_TOp<
+          "tpartmin", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "Partial elementwise min with implementation-defined handling "
+                "of mismatched valid regions.";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3541,23 +2807,19 @@ def TPartMinOp: PTO_TOp<"tpartmin", [
 // PTOOps.td  (add TPRELU TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TPReluOp: PTO_TOp<"tprelu", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TPRELU: Elementwise PReLU (parametric ReLU) with a per-element slope tile.";
+def TPReluOp
+    : PTO_TOp<"tprelu", [PTO_DpsInitOpInterface, OpPipeInterface,
+                         DeclareOpInterfaceMethods<OpLibOpInterface>,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "TPRELU: Elementwise PReLU (parametric ReLU) with a "
+                "per-element slope tile.";
 
   let description = [{
     DPS form:
       tile buf:  pto.tprelu ins(%src0, %src1, %tmp) outs(%dst)
   }];
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$tmp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$tmp,
+      PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3575,64 +2837,16 @@ def TPReluOp: PTO_TOp<"tprelu", [
   }];
 }
 //===----------------------------------------------------------------------===//
-// TQuantOp
-//===----------------------------------------------------------------------===//
-
-def TQuantOp : PTO_TOp<"tquant", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TQUANT: Quantize a tile using a scaling (fp) tile.";
-
-  let description = [{
-    Converts src tile elements to a lower-precision format using the scaling
-    parameters held in the fp tile, writing results into dst.
-
-    For INT8_ASYM an additional offset tile must be supplied in ins.
-
-    DPS form (INT8_SYM):
-      pto.tquant ins(%src, %fp : <src_type>, <fp_type>)
-                 outs(%dst : <dst_type>) {quant_type = #pto<quant_type INT8_SYM>}
-    DPS form (INT8_ASYM):
-      pto.tquant ins(%src, %fp, %offset : <src_type>, <fp_type>, <offset_type>)
-                 outs(%dst : <dst_type>) {quant_type = #pto<quant_type INT8_ASYM>}
-  }];
-
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$fp,
-    Optional<PTODpsType>:$offset,
-    PTODpsType:$dst,
-    PTO_QuantTypeAttr:$quant_type
-  );
-
-  let results = (outs);
-
-  let hasVerifier = 1;
-
-  let hasCustomAssemblyFormat = 1;
-
-  let extraClassDeclaration = [{
-    ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
-    ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
-  }];
-}
-//===----------------------------------------------------------------------===//
 // PTOOps.td  (add TRECIP TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TRecipOp: PTO_TOp<"trecip", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TRecipOp
+    : PTO_TOp<"trecip", [PTO_DpsInitOpInterface, OpPipeInterface,
+                         DeclareOpInterfaceMethods<OpLibOpInterface>,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TRECIP: Elementwise reciprocal of a tile.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3653,17 +2867,13 @@ def TRecipOp: PTO_TOp<"trecip", [
 // PTOOps.td  (add TRELU TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TReluOp: PTO_TOp<"trelu", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TReluOp
+    : PTO_TOp<"trelu", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TRELU: Elementwise ReLU of a tile.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3684,18 +2894,13 @@ def TReluOp: PTO_TOp<"trelu", [
 // PTOOps.td  (add TREM TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TRemOp: PTO_TOp<"trem", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TRemOp
+    : PTO_TOp<"trem", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TREM: Elementwise remainder of two tiles.";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3716,18 +2921,13 @@ def TRemOp: PTO_TOp<"trem", [
 // PTOOps.td  (add TREMS TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TRemSOp: PTO_TOp<"trems", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TRemSOp
+    : PTO_TOp<"trems", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TREMS: Elementwise remainder with a scalar";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    ScalarType:$scalar,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, ScalarType:$scalar, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3748,28 +2948,22 @@ def TRemSOp: PTO_TOp<"trems", [
 // PTOOps.td  (TRESHAPE: SSA view op; aliases src storage)
 //===----------------------------------------------------------------------===//
 
-def TReshapeOp: PTO_TOp<"treshape", [
-  OpPipeInterface,
-  Pure,
-  ViewLikeOpInterface
-]> {
-  let summary = "TRESHAPE: Reinterpret a tile buffer view (SSA; aliases src storage)";
+def TReshapeOp
+    : PTO_TOp<"treshape", [OpPipeInterface, Pure, ViewLikeOpInterface]> {
+  let summary =
+      "TRESHAPE: Reinterpret a tile buffer view (SSA; aliases src storage)";
 
-  let arguments = (ins
-    PTODpsType:$src
-  );
+  let arguments = (ins PTODpsType:$src);
 
-  let results = (outs
-    PTODpsType:$result
-  );
+  let results = (outs PTODpsType:$result);
 
   let hasVerifier = 1;
 
-  let assemblyFormat = "$src attr-dict `:` qualified(type($src)) `->` qualified(type($result))";
+  let assemblyFormat =
+      "$src attr-dict `:` qualified(type($src)) `->` qualified(type($result))";
 
   let extraClassDeclaration = [{
-    // Keep consistent with pto-isa opPipeList: TRESHAPE is modeled on PIPE_S.
-    ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_S; }
+    ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
     ::mlir::Value getViewSource() { return getSrc(); }
   }];
 }
@@ -3777,17 +2971,15 @@ def TReshapeOp: PTO_TOp<"treshape", [
 // PTOOps.td  (add TROWEXPAND TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TRowExpandOp: PTO_TOp<"trowexpand", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TROWEXPAND: Broadcast the first element of each source row across the destination row.";
+def TRowExpandOp
+    : PTO_TOp<
+          "trowexpand", [PTO_DpsInitOpInterface, OpPipeInterface,
+                         DeclareOpInterfaceMethods<OpLibOpInterface>,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "TROWEXPAND: Broadcast the first element of each source row "
+                "across the destination row.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3808,22 +3000,19 @@ def TRowExpandOp: PTO_TOp<"trowexpand", [
 // PTOOps.td  (add TROWEXPANDDIV TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TRowExpandDivOp: PTO_TOp<"trowexpanddiv", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TROWEXPANDDIV: Row-wise broadcast divide: divide each row of src0 by a per-row scalar vector src1.";
+def TRowExpandDivOp
+    : PTO_TOp<"trowexpanddiv", [PTO_DpsInitOpInterface, OpPipeInterface,
+                                DeclareOpInterfaceMethods<OpLibOpInterface>,
+                                DeclareOpInterfaceMethods<
+                                    MemoryEffectsOpInterface>]> {
+  let summary = "TROWEXPANDDIV: Row-wise broadcast divide: divide each row of "
+                "src0 by a per-row scalar vector src1.";
   let description = [{
     pto-isa has overloads with/without tmp; optional tmp for scratch.
   }];
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    Optional<PTODpsType>:$tmp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1,
+      Optional<PTODpsType>:$tmp, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3840,22 +3029,19 @@ def TRowExpandDivOp: PTO_TOp<"trowexpanddiv", [
 // PTOOps.td  (add TROWEXPANDMUL TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TRowExpandMulOp: PTO_TOp<"trowexpandmul", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TROWEXPANDMUL: Row-wise broadcast multiply with per-row scalar vector.";
+def TRowExpandMulOp
+    : PTO_TOp<"trowexpandmul", [PTO_DpsInitOpInterface, OpPipeInterface,
+                                DeclareOpInterfaceMethods<OpLibOpInterface>,
+                                DeclareOpInterfaceMethods<
+                                    MemoryEffectsOpInterface>]> {
+  let summary =
+      "TROWEXPANDMUL: Row-wise broadcast multiply with per-row scalar vector.";
   let description = [{
     pto-isa has overloads with/without tmp; optional tmp for scratch.
   }];
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    Optional<PTODpsType>:$tmp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1,
+      Optional<PTODpsType>:$tmp, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3872,22 +3058,19 @@ def TRowExpandMulOp: PTO_TOp<"trowexpandmul", [
 // PTOOps.td  (add TROWEXPANDSUB TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TRowExpandSubOp: PTO_TOp<"trowexpandsub", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TROWEXPANDSUB: Row-wise broadcast subtract: subtract a per-row scalar vector src1 from each row of src0.";
+def TRowExpandSubOp
+    : PTO_TOp<"trowexpandsub", [PTO_DpsInitOpInterface, OpPipeInterface,
+                                DeclareOpInterfaceMethods<OpLibOpInterface>,
+                                DeclareOpInterfaceMethods<
+                                    MemoryEffectsOpInterface>]> {
+  let summary = "TROWEXPANDSUB: Row-wise broadcast subtract: subtract a "
+                "per-row scalar vector src1 from each row of src0.";
   let description = [{
     pto-isa has overloads with/without tmp; optional tmp for scratch.
   }];
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    Optional<PTODpsType>:$tmp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1,
+      Optional<PTODpsType>:$tmp, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3900,51 +3083,19 @@ def TRowExpandSubOp: PTO_TOp<"trowexpandsub", [
     ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
   }];
 }
-
-def TRowExpandAddOp: PTO_TOp<"trowexpandadd", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TROWEXPANDADD: Row-wise broadcast add: add a per-row scalar vector src1 to each row of src0.";
-
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
-
-  let results = (outs);
-
-  let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `ins` `(` $src0 `,` $src1 `:` qualified(type($src0)) `,` qualified(type($src1)) `)`
-    `outs` `(` $dst `:` qualified(type($dst) ) `)`
-    attr-dict
-  }];
-
-  let extraClassDeclaration = [{
-    ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
-    ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
-  }];
-}
 //===----------------------------------------------------------------------===//
 // PTOOps.td  (add TROWMAX TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TRowMaxOp: PTO_TOp<"trowmax", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TROWMAX: Reduce each row by taking the maximum across columns.";
+def TRowMaxOp
+    : PTO_TOp<
+          "trowmax", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<OpLibOpInterface>,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary =
+      "TROWMAX: Reduce each row by taking the maximum across columns.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$tmp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$tmp, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3965,18 +3116,15 @@ def TRowMaxOp: PTO_TOp<"trowmax", [
 // PTOOps.td  (add TROWMIN TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TRowMinOp: PTO_TOp<"trowmin", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TROWMIN: Reduce each row by taking the minimum across columns.";
+def TRowMinOp
+    : PTO_TOp<
+          "trowmin", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<OpLibOpInterface>,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary =
+      "TROWMIN: Reduce each row by taking the minimum across columns.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$tmp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$tmp, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -3997,18 +3145,14 @@ def TRowMinOp: PTO_TOp<"trowmin", [
 // PTOOps.td  (add TROWSUM TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TRowSumOp: PTO_TOp<"trowsum", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TRowSumOp
+    : PTO_TOp<
+          "trowsum", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<OpLibOpInterface>,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TROWSUM: Reduce each row by summing across columns.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$tmp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$tmp, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4029,17 +3173,13 @@ def TRowSumOp: PTO_TOp<"trowsum", [
 // PTOOps.td  (add TRSQRT TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TRsqrtOp: PTO_TOp<"trsqrt", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TRsqrtOp
+    : PTO_TOp<"trsqrt", [PTO_DpsInitOpInterface, OpPipeInterface,
+                         DeclareOpInterfaceMethods<OpLibOpInterface>,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TRSQRT: Elementwise reciprocal square root.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4060,18 +3200,14 @@ def TRsqrtOp: PTO_TOp<"trsqrt", [
 // PTOOps.td  (add TSCATTER TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TScatterOp: PTO_TOp<"tscatter", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TSCATTER: Scatter elements of a source tile into a destination tile using per-element indices.";
+def TScatterOp
+    : PTO_TOp<
+          "tscatter", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "TSCATTER: Scatter elements of a source tile into a "
+                "destination tile using per-element indices.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$indexes,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$indexes, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4085,33 +3221,23 @@ def TScatterOp: PTO_TOp<"tscatter", [
 
   let extraClassDeclaration = [{
     ::mlir::pto::PIPE getPipe() {
-      // NOTE:
-      // - On A2/A3, pto-isa TSCATTER is a scalar UB loop (PIPE_S).
-      // - On A5, pto-isa TSCATTER is vector scatter (PIPE_V).
-      // We accept either `pto.target_arch=a5` or A5 `pto.device-spec`.
-      auto isA5Target = [&]() -> bool {
-        auto moduleOp = getOperation()->getParentOfType<::mlir::ModuleOp>();
-        if (!moduleOp)
-          return false;
-
-        if (auto arch =
-                moduleOp->getAttrOfType<::mlir::StringAttr>("pto.target_arch")) {
-          if (arch.getValue().equals_insensitive("a5"))
-            return true;
-        }
-
-        if (auto spec =
-                moduleOp->getAttrOfType<::mlir::StringAttr>("pto.device-spec")) {
+      // NOTE: On dav-c220 (Ascend910 A2/A3), pto-isa implements TSCATTER as a
+      // scalar loop over UB pointers, which executes on the scalar pipeline
+      // (PIPE_S). Waiting on PIPE_V does not block scalar UB accesses and can
+      // lead to using uninitialized indices/data (crash / aivec exception).
+      //
+      // On A5 instruction set devices, TSCATTER is implemented with vector
+      // scatter instructions and should be treated as PIPE_V.
+      auto moduleOp = getOperation()->getParentOfType<::mlir::ModuleOp>();
+      if (moduleOp) {
+        if (auto spec = moduleOp->getAttrOfType<::mlir::StringAttr>("pto.device-spec")) {
           auto s = spec.getValue();
-          if (s.starts_with("Ascend950") || s.starts_with("Ascend910_95"))
-            return true;
+          if (s.starts_with("Ascend950") || s.starts_with("Ascend910_95")) {
+            return ::mlir::pto::PIPE::PIPE_V;
+          }
         }
-
-        return false;
-      };
-
-      return isA5Target() ? ::mlir::pto::PIPE::PIPE_V
-                          : ::mlir::pto::PIPE::PIPE_S;
+      }
+      return ::mlir::pto::PIPE::PIPE_S;
     }
     ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
   }];
@@ -4120,23 +3246,18 @@ def TScatterOp: PTO_TOp<"tscatter", [
 // PTOOps.td  (add TSEL TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TSelOp: PTO_TOp<"tsel", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TSEL: Select between two tiles using a mask tile (per-element selection).";
+def TSelOp
+    : PTO_TOp<"tsel", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "TSEL: Select between two tiles using a mask tile (per-element "
+                "selection).";
   let description = [{
     DPS form (pto-isa TSEL requires tmp): ins(%mask, %src0, %src1, %tmp) outs(%dst)
   }];
 
-  let arguments = (ins
-    PTODpsType:$mask,
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$tmp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$mask, PTODpsType:$src0, PTODpsType:$src1,
+      PTODpsType:$tmp, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4157,23 +3278,18 @@ def TSelOp: PTO_TOp<"tsel", [
 // PTOOps.td  (add TSELS TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TSelSOp: PTO_TOp<"tsels", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TSELS: Select one of two source tiles using a scalar selectMode (global select).";
+def TSelSOp
+    : PTO_TOp<"tsels", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "TSELS: Select one of two source tiles using a scalar "
+                "selectMode (global select).";
   let description = [{
     DPS form (pto-isa TSELS requires tmp): ins(%mask, %src, %tmp, %scalar) outs(%dst)
   }];
 
-  let arguments = (ins
-    PTODpsType:$mask,
-    PTODpsType:$src,
-    PTODpsType:$tmp,
-    ScalarType:$scalar,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$mask, PTODpsType:$src, PTODpsType:$tmp,
+      ScalarType:$scalar, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4194,18 +3310,13 @@ def TSelSOp: PTO_TOp<"tsels", [
 // PTOOps.td  (add TSHL TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TShlOp: PTO_TOp<"tshl", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TShlOp
+    : PTO_TOp<"tshl", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TSHL: Elementwise shift-left of two tiles.";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4226,18 +3337,13 @@ def TShlOp: PTO_TOp<"tshl", [
 // PTOOps.td  (add TSHR TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TShrOp: PTO_TOp<"tshr", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TShrOp
+    : PTO_TOp<"tshr", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TSHR: Elementwise shift-right of two tiles.";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4258,17 +3364,14 @@ def TShrOp: PTO_TOp<"tshr", [
 // PTOOps.td  (add TSHLS/TSHRS TBDPS: shift-left/right by scalar)
 //===----------------------------------------------------------------------===//
 
-def TShlSOp : PTO_TOp<"tshls", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TSHLS: Elementwise shift-left of a tile by a scalar (shift count).";
-  let arguments = (ins
-    PTODpsType:$src,
-    AnySignlessInteger:$scalar,
-    PTODpsType:$dst
-  );
+def TShlSOp
+    : PTO_TOp<"tshls", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary =
+      "TSHLS: Elementwise shift-left of a tile by a scalar (shift count).";
+  let arguments = (ins PTODpsType:$src, AnySignlessInteger:$scalar,
+      PTODpsType:$dst);
   let results = (outs);
   let hasVerifier = 1;
   let extraClassDeclaration = [{
@@ -4282,17 +3385,14 @@ def TShlSOp : PTO_TOp<"tshls", [
   }];
 }
 
-def TShrSOp : PTO_TOp<"tshrs", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TSHRS: Elementwise shift-right of a tile by a scalar (shift count).";
-  let arguments = (ins
-    PTODpsType:$src,
-    AnySignlessInteger:$scalar,
-    PTODpsType:$dst
-  );
+def TShrSOp
+    : PTO_TOp<"tshrs", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary =
+      "TSHRS: Elementwise shift-right of a tile by a scalar (shift count).";
+  let arguments = (ins PTODpsType:$src, AnySignlessInteger:$scalar,
+      PTODpsType:$dst);
   let results = (outs);
   let hasVerifier = 1;
   let extraClassDeclaration = [{
@@ -4309,24 +3409,19 @@ def TShrSOp : PTO_TOp<"tshrs", [
 // PTOOps.td  (add TSORT32 TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TSort32Op: PTO_TOp<"tsort32", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TSORT32: Sort fixed-size 32-element blocks using explicit input indices.";
+def TSort32Op
+    : PTO_TOp<
+          "tsort32", [PTO_DpsInitOpInterface, OpPipeInterface,
+                      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "TSORT32: Sort a fixed-size 32-element block and produce an "
+                "index mapping.";
   let description = [{
-    DPS form matching pto-isa overloads: (dst, src, idx) or (dst, src, idx, tmp).
-    In PTO IR, `idx` is modeled as an input operand in `ins(...)`, while `dst`
-    remains the sole DPS init/output buffer in `outs(...)`.
+    DPS form. pto-isa has overloads: (dst, src, idx) or (dst, src, idx, tmp).
+    Optional tmp for scratch buffer when required by implementation.
   }];
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$idx,
-    Optional<PTODpsType>:$tmp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst, PTODpsType:$idx,
+      Optional<PTODpsType>:$tmp);
 
   let results = (outs);
 
@@ -4336,24 +3431,22 @@ def TSort32Op: PTO_TOp<"tsort32", [
 
   let extraClassDeclaration = [{
     ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
-    ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
+    ::mlir::MutableOperandRange getDpsInitsMutable() {
+      return ::mlir::MutableOperandRange(getOperation(), 1, 2);
+    }
   }];
 }
 //===----------------------------------------------------------------------===//
 // PTOOps.td  (add TSQRT TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TSqrtOp: PTO_TOp<"tsqrt", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,  
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TSqrtOp
+    : PTO_TOp<"tsqrt", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TSQRT: Elementwise square root.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4375,16 +3468,11 @@ def TSqrtOp: PTO_TOp<"tsqrt", [
 // PTOOps.td  (add TSTORE_FP TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TStoreFPOp: PTO_TOp<"tstore_fp", [
-  PTO_DpsInitOpInterface,
-]> {
-  let summary = "TSTORE_FP: Store an accumulator tile into global memory using a scaling (fp) tile for vector quantization parameters.";
+def TStoreFPOp : PTO_TOp<"tstore_fp", [PTO_DpsInitOpInterface, ]> {
+  let summary = "TSTORE_FP: Store an accumulator tile into global memory using "
+                "a scaling (fp) tile for vector quantization parameters.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    PTODpsType:$fp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, PTODpsType:$fp, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4403,18 +3491,13 @@ def TStoreFPOp: PTO_TOp<"tstore_fp", [
 // PTOOps.td  (add TSUB TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TSubOp: PTO_TOp<"tsub", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TSubOp
+    : PTO_TOp<"tsub", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TSUB: Elementwise subtract of two tiles.";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4435,19 +3518,14 @@ def TSubOp: PTO_TOp<"tsub", [
 // PTOOps.td  (add TSUBC TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TSubCOp: PTO_TOp<"tsubc", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TSubCOp
+    : PTO_TOp<"tsubc", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TSUBC: Elementwise ternary op: src0 - src1 + src2.";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$src2,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$src2,
+      PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4464,25 +3542,18 @@ def TSubCOp: PTO_TOp<"tsubc", [
     ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
     ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
   }];
-
-
 }
 //===----------------------------------------------------------------------===//
 // PTOOps.td  (add TSUBS TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TSubSOp: PTO_TOp<"tsubs", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TSubSOp
+    : PTO_TOp<"tsubs", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TSUBS: Elementwise subtract a scalar from a tile.";
 
-  let arguments = (ins
-    PTODpsType:$src,
-    ScalarType:$scalar,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, ScalarType:$scalar, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4498,26 +3569,19 @@ def TSubSOp: PTO_TOp<"tsubs", [
     ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
     ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
   }];
-
-
 }
 //===----------------------------------------------------------------------===//
 // PTOOps.td  (add TSUBSC TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TSubSCOp: PTO_TOp<"tsubsc", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TSubSCOp
+    : PTO_TOp<"tsubsc", [PTO_DpsInitOpInterface, OpPipeInterface,
+                         DeclareOpInterfaceMethods<OpLibOpInterface>,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TSUBSC: Elementwise fused op: src0 - scalar + src1.";
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    ScalarType:$scalar,
-    PTODpsType:$src1,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, ScalarType:$scalar, PTODpsType:$src1,
+      PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4534,29 +3598,23 @@ def TSubSCOp: PTO_TOp<"tsubsc", [
     ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
     ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
   }];
-
 }
 
 //===----------------------------------------------------------------------===//
 // PTOOps.td  (add TXORS TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TXorSOp: PTO_TOp<"txors", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TXorSOp
+    : PTO_TOp<"txors", [PTO_DpsInitOpInterface, OpPipeInterface,
+                        DeclareOpInterfaceMethods<OpLibOpInterface>,
+                        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TXORS: Elementwise bitwise XOR of a tile and a scalar.";
   let description = [{
     DPS form (pto-isa TXORS requires tmp): ins(%src, %scalar, %tmp) outs(%dst)
   }];
 
-  let arguments = (ins
-    PTODpsType:$src,
-    AnySignlessInteger:$scalar,
-    PTODpsType:$tmp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src, AnySignlessInteger:$scalar,
+      PTODpsType:$tmp, PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4572,17 +3630,15 @@ def TXorSOp: PTO_TOp<"txors", [
     ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
     ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
   }];
-
 }
 //===----------------------------------------------------------------------===//
 // PTOOps.td  (add TXOR TBDPS/tile buffer op)
 //===----------------------------------------------------------------------===//
 
-def TXorOp: PTO_TOp<"txor", [
-  PTO_DpsInitOpInterface,
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
+def TXorOp
+    : PTO_TOp<"txor", [PTO_DpsInitOpInterface, OpPipeInterface,
+                       DeclareOpInterfaceMethods<OpLibOpInterface>,
+                       DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "TXOR: Elementwise bitwise XOR of two tiles.";
   let description = [{
     DPS form:
@@ -4590,12 +3646,8 @@ def TXorOp: PTO_TOp<"txor", [
       with tmp:    pto.txor ins(%src0, %src1, %tmp) outs(%dst)
   }];
 
-  let arguments = (ins
-    PTODpsType:$src0,
-    PTODpsType:$src1,
-    PTODpsType:$tmp,
-    PTODpsType:$dst
-  );
+  let arguments = (ins PTODpsType:$src0, PTODpsType:$src1, PTODpsType:$tmp,
+      PTODpsType:$dst);
 
   let results = (outs);
 
@@ -4611,18 +3663,15 @@ def TXorOp: PTO_TOp<"txor", [
     ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
     ::mlir::MutableOperandRange getDpsInitsMutable() { return getDstMutable(); }
   }];
-
 }
 
-def TPrintOp: PTO_TOp<"tprint", [
-  OpPipeInterface,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "TPRINT: Print the contents of a Tile or GlobalTensor for debugging purposes directly from device code..";
+def TPrintOp
+    : PTO_TOp<"tprint", [OpPipeInterface,
+                         DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "TPRINT: Print the contents of a Tile or GlobalTensor for "
+                "debugging purposes directly from device code..";
 
-  let arguments = (ins
-    PTODpsType:$src
-  );
+  let arguments = (ins PTODpsType:$src);
 
   let results = (outs);
 
@@ -4636,6 +3685,6 @@ def TPrintOp: PTO_TOp<"tprint", [
   let extraClassDeclaration = [{
     ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_V; }
   }];
- }
+}
 
 #endif // MLIR_DIALECT_PTO_IR_PTOOPS

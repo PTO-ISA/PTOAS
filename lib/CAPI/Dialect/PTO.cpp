@@ -60,9 +60,22 @@ MlirType mlirPTOPtrTypeGet(MlirContext ctx, MlirType elementType) {
   return wrap(mlir::pto::PtrType::get(c, elem));
 }
 
+MlirType mlirPTOPtrTypeGetWithMemorySpace(MlirContext ctx, MlirType elementType,
+                                          MlirAttribute memorySpace) {
+  auto c = unwrap(ctx);
+  auto elem = unwrap(elementType);
+  auto space = cast<mlir::pto::AddressSpaceAttr>(unwrap(memorySpace));
+  return wrap(mlir::pto::PtrType::get(c, elem, space));
+}
+
 MlirType mlirPTOPtrTypeGetElementType(MlirType type) {
   auto t = cast<mlir::pto::PtrType>(unwrap(type));;
   return wrap(t.getElementType());
+}
+
+MlirAttribute mlirPTOPtrTypeGetMemorySpace(MlirType type) {
+  auto t = cast<mlir::pto::PtrType>(unwrap(type));
+  return wrap(t.getMemorySpace());
 }
 
 bool mlirPTOAttrIsAAddressSpaceAttr(MlirAttribute attr) {
@@ -181,6 +194,40 @@ const int64_t *mlirPTOTileTypeGetShape(MlirType type, intptr_t *numDimsOut) {
   auto shape = t.getShape();
   *numDimsOut = static_cast<intptr_t>(shape.size());
   return shape.data();
+}
+
+bool mlirPTOTypeIsAVRegType(MlirType type) {
+  return isa<mlir::pto::VRegType>(unwrap(type));
+}
+
+MlirType mlirPTOVRegTypeGet(MlirContext ctx, int64_t elementCount,
+                            MlirType elementType) {
+  return wrap(
+      mlir::pto::VRegType::get(unwrap(ctx), elementCount, unwrap(elementType)));
+}
+
+int64_t mlirPTOVRegTypeGetElementCount(MlirType type) {
+  return cast<mlir::pto::VRegType>(unwrap(type)).getElementCount();
+}
+
+MlirType mlirPTOVRegTypeGetElementType(MlirType type) {
+  return wrap(cast<mlir::pto::VRegType>(unwrap(type)).getElementType());
+}
+
+bool mlirPTOTypeIsAMaskType(MlirType type) {
+  return isa<mlir::pto::MaskType>(unwrap(type));
+}
+
+MlirType mlirPTOMaskTypeGet(MlirContext ctx) {
+  return wrap(mlir::pto::MaskType::get(unwrap(ctx)));
+}
+
+bool mlirPTOTypeIsAAlignType(MlirType type) {
+  return isa<mlir::pto::AlignType>(unwrap(type));
+}
+
+MlirType mlirPTOAlignTypeGet(MlirContext ctx) {
+  return wrap(mlir::pto::AlignType::get(unwrap(ctx)));
 }
 
 bool mlirPTOTypeIsATileBufType(MlirType type) {
@@ -372,16 +419,14 @@ maskPatternFromIsaValue(int32_t value) {
   switch (value) {
   case static_cast<int32_t>(mlir::pto::MaskPattern::P0101):
     return mlir::pto::MaskPattern::P0101;
+  case static_cast<int32_t>(mlir::pto::MaskPattern::P0011):
+    return mlir::pto::MaskPattern::P0011;
+  case static_cast<int32_t>(mlir::pto::MaskPattern::P0110):
+    return mlir::pto::MaskPattern::P0110;
   case static_cast<int32_t>(mlir::pto::MaskPattern::P1010):
     return mlir::pto::MaskPattern::P1010;
   case static_cast<int32_t>(mlir::pto::MaskPattern::P0001):
     return mlir::pto::MaskPattern::P0001;
-  case static_cast<int32_t>(mlir::pto::MaskPattern::P0010):
-    return mlir::pto::MaskPattern::P0010;
-  case static_cast<int32_t>(mlir::pto::MaskPattern::P0100):
-    return mlir::pto::MaskPattern::P0100;
-  case static_cast<int32_t>(mlir::pto::MaskPattern::P1000):
-    return mlir::pto::MaskPattern::P1000;
   case static_cast<int32_t>(mlir::pto::MaskPattern::P1111):
     return mlir::pto::MaskPattern::P1111;
   default:
@@ -413,7 +458,9 @@ MlirAttribute mlirPTOMaskPatternAttrGet(MlirContext ctx, int32_t value) {
   case 3:
     v = maskPatternFromLegacyRaw(value);
     break;
-  case static_cast<int32_t>(mlir::pto::MaskPattern::P1000):
+  case static_cast<int32_t>(mlir::pto::MaskPattern::P0011):
+  case static_cast<int32_t>(mlir::pto::MaskPattern::P0110):
+  case static_cast<int32_t>(mlir::pto::MaskPattern::P1010):
   case static_cast<int32_t>(mlir::pto::MaskPattern::P1111):
     v = maskPatternFromIsaValue(value);
     break;

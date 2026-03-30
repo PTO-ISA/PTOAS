@@ -1,16 +1,3 @@
-// Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
-
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
-
 #include "PTO/Transforms/InsertSync/PTOIRTranslator.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -140,11 +127,6 @@ void PTOIRTranslator::RecursionIR(Region *region) {
           return WalkResult::interrupt();
        }
     }
-    else if (auto declareOp = dyn_cast<pto::DeclareTileMemRefOp>(op)) {
-      if (failed(UpdateDeclareTileMemRefOpMemInfo(declareOp))) {
-        return WalkResult::interrupt();
-      }
-    }
     else if (auto castOp = dyn_cast<pto::PointerCastOp>(op)) {
       if (failed(UpdatePointerCastOpMemInfo(castOp))) return WalkResult::interrupt();
     }
@@ -185,8 +167,15 @@ void PTOIRTranslator::RecursionIR(Region *region) {
     else if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
       UpdateIfOpInfo(ifOp);
       return WalkResult::skip();
+    }
+    else if (auto fusionRegion = dyn_cast<pto::FusionRegionOp>(op)) {
+      UpdateFusionRegionOpInfo(fusionRegion);
+      return WalkResult::skip();
     } 
     else if (auto yieldOp = dyn_cast<scf::YieldOp>(op)) {
+      UpdateYieldOpInfo(yieldOp);
+    }
+    else if (auto yieldOp = dyn_cast<pto::YieldOp>(op)) {
       UpdateYieldOpInfo(yieldOp);
     }
     // --- Case D: 带有 OpPipeInterface 的计算/搬运指令 ---
@@ -301,45 +290,6 @@ LogicalResult PTOIRTranslator::UpdatePointerCastOpMemInfo(pto::PointerCastOp op)
       sizeInBytes
   );
  
-  buffer2MemInfoMap_[res].emplace_back(newMemInfo->clone());
-  return success();
-}
-
-LogicalResult
-PTOIRTranslator::UpdateDeclareTileMemRefOpMemInfo(pto::DeclareTileMemRefOp op) {
-  Value res = op.getResult();
-  auto memRefType = dyn_cast<MemRefType>(res.getType());
-  if (!memRefType)
-    return failure();
-
-  uint64_t sizeInBytes = 0;
-  if (memRefType.hasStaticShape()) {
-    int64_t elemSize = memRefType.getElementType().getIntOrFloatBitWidth() / 8;
-    if (elemSize == 0)
-      elemSize = 1;
-
-    int64_t numElements = 1;
-    for (auto dim : memRefType.getShape())
-      numElements *= dim;
-    sizeInBytes = numElements * elemSize;
-  }
-
-  pto::AddressSpace space = pto::AddressSpace::MAT;
-  if (auto attr = memRefType.getMemorySpace()) {
-    if (auto ptoAttr = dyn_cast<pto::AddressSpaceAttr>(attr))
-      space = ptoAttr.getAddressSpace();
-  }
-
-  // declare_tile_memref is only a symbolic placeholder. Use its SSA result as
-  // both base/root so later bind_tile aliases and tpop consumers can be
-  // connected by InsertSync without inventing a fake allocation.
-  auto newMemInfo = std::make_unique<BaseMemInfo>(
-      res,
-      res,
-      space,
-      SmallVector<uint64_t>{0},
-      sizeInBytes);
-
   buffer2MemInfoMap_[res].emplace_back(newMemInfo->clone());
   return success();
 }
@@ -534,6 +484,13 @@ void PTOIRTranslator::UpdateIfOpInfo(scf::IfOp ifOp) {
   syncIR_.emplace_back(std::move(ifEndElement));
   index++;
 }
+
+void PTOIRTranslator::UpdateFusionRegionOpInfo(
+    pto::FusionRegionOp fusionRegion) {
+  // fusion_region is a transparent container for InsertSync: recurse into the
+  // body and model dependencies using the real operations inside it.
+  RecursionIR(&fusionRegion.getBody());
+}
  
 void PTOIRTranslator::UpdateYieldOpInfo(scf::YieldOp yieldOp) {
   auto *parentOp = yieldOp->getParentOp();
@@ -542,6 +499,17 @@ void PTOIRTranslator::UpdateYieldOpInfo(scf::YieldOp yieldOp) {
   assert(parentOp->getResults().size() == yieldOp->getOpOperands().size());
   for (auto [yieldVal, resultVal] : llvm::zip(yieldOp->getOpOperands(), parentOp->getResults())) {
     UpdateAliasBufferInfo(resultVal, yieldVal.get());
+  }
+}
+
+void PTOIRTranslator::UpdateYieldOpInfo(pto::YieldOp yieldOp) {
+  auto *parentOp = yieldOp->getParentOp();
+  if (!parentOp) return;
+
+  assert(parentOp->getResults().size() == yieldOp->getNumOperands());
+  for (auto [yieldedValue, resultValue] :
+       llvm::zip(yieldOp->getOperands(), parentOp->getResults())) {
+    UpdateAliasBufferInfo(resultValue, yieldedValue);
   }
 }
  

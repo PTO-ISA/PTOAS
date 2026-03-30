@@ -31,6 +31,9 @@ except Exception:
 
 register_dialect = _pto_mod.register_dialect
 PtrType = _pto_mod.PtrType
+VRegType = _pto_mod.VRegType
+MaskType = _pto_mod.MaskType
+AlignType = _pto_mod.AlignType
 TensorViewType = _pto_mod.TensorViewType
 PartitionTensorViewType = _pto_mod.PartitionTensorViewType
 TileType = _pto_mod.TileType
@@ -65,6 +68,9 @@ __all__ = [
 
     # Types
     "PtrType",
+    "VRegType",
+    "MaskType",
+    "AlignType",
     "TensorViewType",
     "PartitionTensorViewType",
     "TileType",

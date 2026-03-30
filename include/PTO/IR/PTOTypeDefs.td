@@ -1,33 +1,27 @@
-// Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
-
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
-
 //===- PTOTypeDefs.td --------------------------------------------------*- tablegen -*-===//
 include "mlir/IR/AttrTypeBase.td"
 include "PTO/IR/PTODialect.td"
 include "PTO/IR/PTOAttrs.td"
 
-// ---- !pto.ptr<elem> ----
+// ---- !pto.ptr<elem, gm|ub> ----
 def PtrType : TypeDef<PTO_Dialect, "Ptr"> {
   let mnemonic = "ptr";
   let parameters = (ins
-    "mlir::Type":$elementType
+    "mlir::Type":$elementType,
+    "mlir::pto::AddressSpaceAttr":$memorySpace
   );
-  let assemblyFormat = "`<` $elementType `>`";
+  let hasCustomAssemblyFormat = 1;
 
   let skipDefaultBuilders = 1;
   let builders = [
     TypeBuilder<(ins "Type":$elementType), [{
-      return Base::get($_ctxt, elementType);
+      return Base::get($_ctxt, elementType,
+                       mlir::pto::AddressSpaceAttr::get($_ctxt,
+                                                        mlir::pto::AddressSpace::GM));
+    }]>,
+    TypeBuilder<(ins "Type":$elementType,
+                     "mlir::pto::AddressSpaceAttr":$memorySpace), [{
+      return Base::get($_ctxt, elementType, memorySpace);
     }]>
   ];
 }
@@ -208,16 +202,4 @@ def TileBufType : TypeDef<PTO_Dialect, "TileBuf"> {
   }];
 }
 
-def EventIdArrayType : TypeDef<PTO_Dialect, "EventIdArray"> {
-  let mnemonic = "eventid_array";
-  let summary = "Manual-only local array for dynamic event ids";
-  let parameters = (ins
-    "int64_t":$size
-  );
-  let assemblyFormat = "`<` $size `>`";
-}
-
-def PipeType : TypeDef<PTO_Dialect, "Pipe"> {
-  let mnemonic = "pipe";
-  let summary = "Opaque pipe handle type for TPUSH/TPOP communication";
-}
+include "PTO/IR/VPTOTypeDefs.td"

@@ -1,12 +1,9 @@
-// Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
-
 //===- PTO.h - PTO Dialect --------------------------------------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
 //===----------------------------------------------------------------------===//
 //
 // This file defines the dialect for the PTO Dialect.
@@ -16,6 +13,7 @@
 #ifndef MLIR_DIALECT_PTO_IR_PTO_H_
 #define MLIR_DIALECT_PTO_IR_PTO_H_
 
+#include "PTO/IR/PTOOpLibMatch.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -29,6 +27,8 @@
 #include "mlir/Interfaces/DestinationStyleOpInterface.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
+
+#include <string>
 
 //===----------------------------------------------------------------------===//
 // PTO Dialect
@@ -45,7 +45,7 @@
 //===----------------------------------------------------------------------===//
 // PTO Interfaces
 //===----------------------------------------------------------------------===//
- 
+
 #include "PTO/IR/PTOInterfaces.h.inc"
 
 //===----------------------------------------------------------------------===//
@@ -74,26 +74,11 @@ class TypeConverter;
 
 namespace pto {
 
-inline constexpr char kPTOTargetArchAttrName[] = "pto.target_arch";
-
 /// Get PTO Address Space Attr from input type.
 AddressSpaceAttr getPTOAddressSpaceAttr(Type type);
 
 /// Return true if type is a ptr/memref in GM address space (or default).
 bool isScalarPtrOrMemRef(Type type);
-
-enum class PTOArch {
-  A3,
-  A5,
-};
-
-/// Resolve the effective PTO target architecture from module-level IR state.
-PTOArch getTargetArch(ModuleOp module);
-PTOArch getTargetArch(Operation *op);
-bool isTargetArchA3(ModuleOp module);
-bool isTargetArchA5(ModuleOp module);
-bool isTargetArchA3(Operation *op);
-bool isTargetArchA5(Operation *op);
 
 enum class PTOParserTargetArch {
   Unspecified,
@@ -113,10 +98,13 @@ private:
   PTOParserTargetArch previousArch;
 };
 
-
 /// Function attribute that marks an explicit PTO kernel entry.
 inline constexpr llvm::StringLiteral kPTOEntryAttrName = "pto.entry";
 inline constexpr llvm::StringLiteral kLegacyHACCEntryAttrName = "hacc.entry";
+inline constexpr llvm::StringLiteral kPTOLoweringChoiceAttrName =
+    "pto.lowering_choice";
+inline constexpr llvm::StringLiteral kPTOVersionSelectionAppliedAttrName =
+    "pto.version_selection_applied";
 
 /// Return true if the function carries an explicit entry marker.
 bool hasExplicitPTOEntryAttr(func::FuncOp func);
@@ -129,6 +117,12 @@ LogicalResult validatePTOEntryFunctions(ModuleOp module);
 
 /// Materialize the effective PTO entry selection onto function attributes.
 void annotatePTOEntryFunctions(ModuleOp module);
+
+// Shared helper for OPLib dtype string keys used in matching.
+std::string getOpLibDTypeName(Type type);
+
+// Shared helper for OPLib cmp mode string keys used in matching.
+std::string getOpLibCmpModeName(CmpMode cmpMode);
 
 } // namespace pto
 } // namespace mlir
