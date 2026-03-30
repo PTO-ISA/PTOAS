@@ -4,9 +4,12 @@ on:
   push:
     tags-ignore:
       - '**'
+  # Nightly build & publish (UTC time, offset from Linux workflow).
+  schedule:
+    - cron: "40 17 * * *"
   workflow_dispatch:
   release:
-    types: [published]
+    types: [prereleased, released]
 
 permissions:
   contents: write
@@ -40,6 +43,20 @@ jobs:
       - name: Set Python path
         run: |
           echo "PY_PATH=$(python -c 'import sys; print(sys.prefix)')" >> $GITHUB_ENV
+
+      - name: Compute PTOAS CLI version
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "release" ]; then
+            if [ "${{ github.event.action }}" = "released" ]; then
+              PTOAS_VERSION="$(python .github/scripts/compute_ptoas_version.py --mode release --check-tag "${GITHUB_REF_NAME}")"
+            else
+              PTOAS_VERSION="$(python .github/scripts/compute_ptoas_version.py --mode release)"
+            fi
+          else
+            PTOAS_VERSION="$(python .github/scripts/compute_ptoas_version.py --mode dev)"
+          fi
+          echo "PTOAS_VERSION=${PTOAS_VERSION}" >> "$GITHUB_ENV"
+          echo "Using PTOAS CLI version: ${PTOAS_VERSION}"
 
       - name: Install system dependencies
         run: |
@@ -120,6 +137,7 @@ jobs:
             -DPython3_FIND_STRATEGY=LOCATION \
             -Dpybind11_DIR=$(python -m pybind11 --cmakedir) \
             -DMLIR_PYTHON_PACKAGE_DIR=${LLVM_BUILD_DIR}/tools/mlir/python_packages/mlir_core \
+            -DPTOAS_RELEASE_VERSION_OVERRIDE=${PTOAS_VERSION} \
             -DCMAKE_INSTALL_PREFIX=${PTO_INSTALL_DIR}
           ninja -C build
           ninja -C build install
@@ -127,6 +145,7 @@ jobs:
       - name: Create Python wheel
         run: |
           export PY_PACKAGE_DIR=$LLVM_BUILD_DIR/tools/mlir/python_packages/mlir_core
+          export PTOAS_PYTHON_PACKAGE_VERSION="${PTOAS_VERSION}"
           if [ "${{ matrix.arch }}" = "x86_64" ]; then
             TARGET_ARCH="x86_64"
           else
@@ -192,6 +211,31 @@ jobs:
         run: |
           bash "$PTO_SOURCE_DIR/docker/collect_ptoas_dist_mac.sh" "$GITHUB_WORKSPACE/ptoas-dist"
 
+      - name: Archive ptoas binary artifact
+        if: matrix.python == '3.11'
+        run: |
+          chmod +x "$GITHUB_WORKSPACE/ptoas-dist/ptoas" "$GITHUB_WORKSPACE/ptoas-dist/bin/ptoas"
+          tar -czf "$GITHUB_WORKSPACE/ptoas-bin-macos-${{ matrix.arch }}.tar.gz" \
+            -C "$GITHUB_WORKSPACE/ptoas-dist" .
+
+      - name: Smoke test archived ptoas binary artifact
+        if: matrix.python == '3.11'
+        run: |
+          TEST_DIR="$RUNNER_TEMP/ptoas-dist-smoke-${{ matrix.arch }}"
+          rm -rf "$TEST_DIR"
+          mkdir -p "$TEST_DIR/extracted"
+          tar -xzf "$GITHUB_WORKSPACE/ptoas-bin-macos-${{ matrix.arch }}.tar.gz" -C "$TEST_DIR/extracted"
+
+          test -x "$TEST_DIR/extracted/ptoas"
+          test -x "$TEST_DIR/extracted/bin/ptoas"
+
+          env -u PYTHONPATH -u DYLD_LIBRARY_PATH -u LD_LIBRARY_PATH \
+            "$TEST_DIR/extracted/ptoas" --version
+          env -u PYTHONPATH -u DYLD_LIBRARY_PATH -u LD_LIBRARY_PATH \
+            "$TEST_DIR/extracted/ptoas" \
+            "$PTO_SOURCE_DIR/test/basic/kernel_kind_vector_scf_while_emitc.pto" \
+            >/dev/null
+
       - name: Smoke test wheel imports after collecting artifacts
         if: matrix.python == '3.11'
         run: |
@@ -233,15 +277,43 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ptoas-bin-macos-${{ matrix.arch }}
-          path: ptoas-dist/
+          path: ptoas-bin-macos-${{ matrix.arch }}.tar.gz
 
   upload_release_assets:
     name: Upload release assets
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || github.event_name == 'schedule'
     needs: build_wheel
     runs-on: ubuntu-latest
 
     steps:
+      - name: Compute release metadata
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "release" ]; then
+            echo "RELEASE_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+            echo "RELEASE_NAME=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+            echo "RELEASE_PRERELEASE=false" >> "$GITHUB_ENV"
+            echo "RELEASE_MAKE_LATEST=true" >> "$GITHUB_ENV"
+            {
+              echo "RELEASE_BODY<<EOF"
+              echo "Published release assets for ${GITHUB_REF_NAME}."
+              echo "EOF"
+            } >> "$GITHUB_ENV"
+          else
+            echo "RELEASE_TAG=nightly" >> "$GITHUB_ENV"
+            echo "RELEASE_NAME=Nightly Build" >> "$GITHUB_ENV"
+            echo "RELEASE_PRERELEASE=true" >> "$GITHUB_ENV"
+            echo "RELEASE_MAKE_LATEST=false" >> "$GITHUB_ENV"
+            {
+              echo "RELEASE_BODY<<EOF"
+              echo "Automated nightly build."
+              echo ""
+              echo "- Commit: ${GITHUB_SHA}"
+              echo "- Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+              echo "- Date (UTC): $(date -u +'%Y-%m-%d %H:%M:%S')"
+              echo "EOF"
+            } >> "$GITHUB_ENV"
+          fi
+
       - name: Download all wheel artifacts
         uses: actions/download-artifact@v4
         with:
@@ -261,17 +333,24 @@ jobs:
           name: ptoas-bin-macos-aarch64
           path: release-artifacts/ptoas-bin-macos-aarch64
 
-      - name: Package ptoas binaries
+      - name: Collect packaged ptoas binaries
         run: |
           set -euo pipefail
-          tar -czf "release-artifacts/ptoas-bin-macos-x86_64.tar.gz" \
-            -C "release-artifacts/ptoas-bin-macos-x86_64" .
-          tar -czf "release-artifacts/ptoas-bin-macos-aarch64.tar.gz" \
-            -C "release-artifacts/ptoas-bin-macos-aarch64" .
+          mv "release-artifacts/ptoas-bin-macos-x86_64/ptoas-bin-macos-x86_64.tar.gz" \
+            "release-artifacts/ptoas-bin-macos-x86_64.tar.gz"
+          mv "release-artifacts/ptoas-bin-macos-aarch64/ptoas-bin-macos-aarch64.tar.gz" \
+            "release-artifacts/ptoas-bin-macos-aarch64.tar.gz"
 
       - name: Upload assets to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_NAME }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ env.RELEASE_PRERELEASE }}
+          make_latest: ${{ env.RELEASE_MAKE_LATEST }}
+          body: ${{ env.RELEASE_BODY }}
+          overwrite_files: true
           files: |
             release-artifacts/*.whl
             release-artifacts/*.tar.gz

@@ -1,7 +1,9 @@
 # [关键] 库名重命名为 PTOIR，避免与 LLVM 里的 PTODialect/MLIRPTODialect 冲突
 add_mlir_dialect_library(PTOIR
   PTO.cpp
+  VPTO.cpp
   PTOAttrs.cpp
+  PTOSyncUtils.cpp
   PTOTypeDefs.cpp
 
   ADDITIONAL_HEADER_DIRS
@@ -12,6 +14,7 @@ add_mlir_dialect_library(PTOIR
 
   LINK_LIBS PUBLIC
   MLIRIR
+  MLIRFuncDialect
   MLIRControlFlowInterfaces
   MLIRInferTypeOpInterface
   MLIRSideEffectInterfaces

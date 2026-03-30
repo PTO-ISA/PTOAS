@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
 """
 Smoke tests for GlobalTensor layout inference on pto.make_tensor_view.
 
@@ -19,6 +27,7 @@ from mlir.ir import (
     Module,
     F32Type,
     IndexType,
+    UnitAttr,
 )
 from mlir.dialects import func, arith, pto
 from typing import Optional
@@ -70,6 +79,9 @@ def build_case(
             name,
             func.FunctionType.get([pto.PtrType.get(elem_ty)], []),
         )
+    # Multi-function modules require explicit entry markers after pto.entry
+    # enforcement; mark each generated function as an entry kernel.
+    f.operation.attributes["pto.entry"] = UnitAttr.get(ctx)
     entry = f.add_entry_block()
     with InsertionPoint(entry):
         shape_vals = [cidx(ctx, s) for s in shape]

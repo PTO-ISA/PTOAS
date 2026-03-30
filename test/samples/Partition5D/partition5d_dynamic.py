@@ -1,3 +1,11 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
 """
 Dynamic-offset/dynamic-size partition_view -> tload -> tstore.
 Text is emitted as hand-crafted MLIR assembly to keep output clean (non-generic).
@@ -23,7 +31,7 @@ MLIR_TEXT = r'''module {
     %c1024_4 = arith.constant 1024 : index
     %c1_5 = arith.constant 1 : index
 
-    %base = pto.make_tensor_view %arg0, shape = [%c1, %c1_0, %c16, %c1024, %c1024_1] strides = [%c1048576, %c1048576_2, %c1048576_3, %c1024_4, %c1_5]
+    %base = pto.make_tensor_view %arg0, shape = [%c1, %c1_0, %c16, %c1024, %c1024_1], strides = [%c1048576, %c1048576_2, %c1048576_3, %c1024_4, %c1_5]
            : !pto.tensor_view<1x1x16x1024x1024xf32>
 
     %part = pto.partition_view %base,
@@ -41,7 +49,7 @@ MLIR_TEXT = r'''module {
     pto.tload ins(%part : !pto.partition_tensor_view<?x?x?x?x?xf32>)
             outs(%tile : !pto.tile_buf<loc=mat, dtype=f32, rows=256, cols=16, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
 
-    %dst_view = pto.make_tensor_view %arg1, shape = [%c1, %c1_0, %c16, %c1024, %c1024_1] strides = [%c1048576, %c1048576_2, %c1048576_3, %c1024_4, %c1_5]
+    %dst_view = pto.make_tensor_view %arg1, shape = [%c1, %c1_0, %c16, %c1024, %c1024_1], strides = [%c1048576, %c1048576_2, %c1048576_3, %c1024_4, %c1_5]
                : !pto.tensor_view<1x1x16x1024x1024xf32>
 
     %dst_part = pto.partition_view %dst_view,

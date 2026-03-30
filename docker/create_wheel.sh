@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
 # Create Python wheel for ptoas.
 #
 # Usage: ./create_wheel.sh
@@ -10,6 +18,7 @@
 #
 # Optional environment variables:
 #   WHEEL_PLAT_NAME - Explicit wheel platform tag (for bdist_wheel --plat-name)
+#   PTOAS_PYTHON_PACKAGE_VERSION - Wheel package version override
 
 set -e
 
@@ -22,8 +31,14 @@ for var in PTO_SOURCE_DIR PTO_INSTALL_DIR LLVM_BUILD_DIR; do
 done
 
 PY_PACKAGE_DIR="${LLVM_BUILD_DIR}/tools/mlir/python_packages/mlir_core"
+PTOAS_PYTHON_PACKAGE_VERSION="${PTOAS_PYTHON_PACKAGE_VERSION:-${PTOAS_VERSION:-}}"
+if [ -z "${PTOAS_PYTHON_PACKAGE_VERSION}" ]; then
+  PTOAS_PYTHON_PACKAGE_VERSION="$(python "${PTO_SOURCE_DIR}/.github/scripts/compute_ptoas_version.py" --cmake-file "${PTO_SOURCE_DIR}/CMakeLists.txt" --mode dev)"
+fi
+export PTOAS_PYTHON_PACKAGE_VERSION
 
 echo "Creating Python wheel..."
+echo "Wheel package version: ${PTOAS_PYTHON_PACKAGE_VERSION}"
 
 # Copy PTO dialect files to MLIR package directory
 echo "Copying PTO dialect files..."
@@ -54,3 +69,9 @@ fi
 
 echo "Wheel created at ${PY_PACKAGE_DIR}/dist/"
 ls -la "${PY_PACKAGE_DIR}/dist/"*.whl
+
+EXPECTED_WHEEL_GLOB="${PY_PACKAGE_DIR}/dist/ptoas-${PTOAS_PYTHON_PACKAGE_VERSION}-"*.whl
+if ! compgen -G "${EXPECTED_WHEEL_GLOB}" >/dev/null 2>&1; then
+  echo "Error: expected wheel matching ${EXPECTED_WHEEL_GLOB}" >&2
+  exit 1
+fi

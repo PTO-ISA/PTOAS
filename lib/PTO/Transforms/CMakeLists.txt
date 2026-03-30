@@ -1,5 +1,19 @@
 add_mlir_dialect_library(PTOTransforms
+  TileFusion/FusionAnalysis.cpp
+  TileFusion/FusionOpSemantics.cpp
+  HIVMIntrinsicNaming.cpp
+  VPTOLowering.cpp
+  VPTOTextEmitter.cpp
+  VPTOLLVMEmitter.cpp
+  PTOVPTOVersionSelection.cpp
+  PTOVPTOTrivialLoopCanonicalize.cpp
+  TileFusion/PTOVPTOIfCanonicalize.cpp
+  PTOVPTOExpandBridgeOps.cpp
+  PTOVPTOPtrBoundary.cpp
+  PTOToVPTO.cpp
+  PTOToVPTOLowering.cpp
   InsertLoadStoreForMixCV.cpp
+  TileFusion/PTOPrintPreFusionAnalysis.cpp
   PTOInsertCVMov.cpp
   PTOConvertToDPS.cpp
   InsertSync/PTOInsertSync.cpp
@@ -26,6 +40,20 @@ add_mlir_dialect_library(PTOTransforms
   InsertSync/SyncEventIdAllocation.cpp
   InsertSync/SyncCodegen.cpp
   LoweringSyncToPipe.cpp
+  TileFusion/PTOPreFusionAnalysis.cpp
+  TileFusion/PTOFusionPlan.cpp
+  TileFusion/PTOOpScheduling.cpp
+  TileFusion/PTOFusionRegionGen.cpp
+  TileFusion/PTOFusionPredicateElision.cpp
+  TileFusion/PTOFusionLoadStoreElision.cpp
+  TileFusion/PTOFlattenFusionRegion.cpp
+  PTOLowerToOpLibCalls.cpp
+  PTOInstantiateAndInlineOpLib.cpp
+  PTOValidateSimdIR.cpp
+  PTOLowerSimdToVector.cpp
+  TileFusion/PTOLowLevelLoopFusion.cpp
+  PTOTranslateToCpp.cpp
+  PARTIAL_SOURCES_INTENDED
 
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/include/PTO
@@ -33,6 +61,9 @@ add_mlir_dialect_library(PTOTransforms
   DEPENDS
   PTOPassesIncGen
   PTOOpsIncGen
+
+  LINK_COMPONENTS
+  Analysis
 
   LINK_LIBS PUBLIC
   PTOIR
@@ -47,7 +78,12 @@ add_mlir_dialect_library(PTOTransforms
   MLIRTransformUtils
   MLIRTransforms
   MLIRTensorDialect
+  MLIRSCFDialect
   MLIRSCFToEmitC
+  MLIRSCFToControlFlow
+  MLIRConvertToLLVMPass
+  MLIRTargetLLVMIRExport
+  MLIRToLLVMIRTranslationRegistration
 )
 
 install(TARGETS PTOTransforms

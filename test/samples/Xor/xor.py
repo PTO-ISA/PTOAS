@@ -1,3 +1,11 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
 from mlir.ir import Context, Location, Module, InsertionPoint
 from mlir.dialects import func, arith, pto
 from mlir.ir import IntegerType, IndexType
@@ -46,15 +54,17 @@ def build():
                 sv_src0 = pto.PartitionViewOp(tile_view_32, tv_src0, offsets=[c0, c0], sizes=[c32, c32]).result
                 sv_src1 = pto.PartitionViewOp(tile_view_32, tv_src1, offsets=[c0, c0], sizes=[c32, c32]).result
 
-                # alloc tiles: src, dst
+                # alloc tiles: src, tmp, dst
                 tb_src0 = pto.AllocTileOp(tile_buf_32).result
                 tb_src1 = pto.AllocTileOp(tile_buf_32).result
+                tb_tmp = pto.AllocTileOp(tile_buf_32).result
                 tb_dst = pto.AllocTileOp(tile_buf_32).result
 
                 pto.TLoadOp(None, sv_src0, tb_src0)  # result=None
                 pto.TLoadOp(None, sv_src1, tb_src1)
 
-                pto.TXorOp(tb_src0, tb_src1, tb_dst)
+                pto.TXorOp(tb_src0, tb_src1, tb_tmp, tb_dst)
+                pto.TXorOp(tb_src0, tb_src1, tb_dst, tb_dst)
 
                 # output subview
                 sv_dst = pto.PartitionViewOp(tile_view_32, tv_dst, offsets=[c0, c0], sizes=[c32, c32]).result

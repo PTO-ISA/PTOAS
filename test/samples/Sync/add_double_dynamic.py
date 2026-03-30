@@ -1,3 +1,11 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
 def main():
     # Reproducer for zhangstevenunity/PTOAS#128:
     # `ptoas --enable-insert-sync` must handle double-buffer + dynamic-shape IR
@@ -22,9 +30,9 @@ def main():
     %10 = arith.ceildivsi %9, %7 : index
     %11 = arith.muli %6, %10 : index
     pto.section.vector {
-      %12 = pto.make_tensor_view %arg0, shape = [%8] strides = [%c1] : !pto.tensor_view<?xf32>
-      %13 = pto.make_tensor_view %arg1, shape = [%8] strides = [%c1] : !pto.tensor_view<?xf32>
-      %14 = pto.make_tensor_view %arg2, shape = [%8] strides = [%c1] : !pto.tensor_view<?xf32>
+      %12 = pto.make_tensor_view %arg0, shape = [%8], strides = [%c1] : !pto.tensor_view<?xf32>
+      %13 = pto.make_tensor_view %arg1, shape = [%8], strides = [%c1] : !pto.tensor_view<?xf32>
+      %14 = pto.make_tensor_view %arg2, shape = [%8], strides = [%c1] : !pto.tensor_view<?xf32>
       %15 = pto.alloc_tile : !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=8192, v_row=1, v_col=8192, blayout=row_major, slayout=none_box, fractal=512, pad=0>
       %16 = pto.alloc_tile : !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=8192, v_row=1, v_col=8192, blayout=row_major, slayout=none_box, fractal=512, pad=0>
       %17 = pto.alloc_tile : !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=8192, v_row=1, v_col=8192, blayout=row_major, slayout=none_box, fractal=512, pad=0>

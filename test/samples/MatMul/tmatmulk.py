@@ -1,3 +1,11 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
 from mlir.ir import (
     Context, Location, InsertionPoint,
     IndexType, IntegerType, F16Type, F32Type, StringAttr
@@ -82,9 +90,9 @@ def build(
         )
 
 
-        # LEFT tile：TileLeft ... BLayout RowMajor, SLayout RowMajor, fractalAB
+        # LEFT tile：A5 pto-isa requires Left tiles to be ColMajor.
         cfg_left = pto.TileBufConfigAttr.get(
-            pto.BLayoutAttr.get(pto.BLayout.RowMajor),
+            pto.BLayoutAttr.get(pto.BLayout.ColMajor),
             pto.SLayoutAttr.get(pto.SLayout.RowMajor),
             s_fractal_ab,
             pto.PadValueAttr.get(pto.PadValue.Null)

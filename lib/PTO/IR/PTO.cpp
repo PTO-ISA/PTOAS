@@ -7,29 +7,33 @@
 //===----------------------------------------------------------------------===//
 
 #include "PTO/IR/PTO.h"
+#include "PTO/IR/PTOSyncUtils.h"
 
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/AffineExpr.h"
+#include "mlir/IR/AffineMap.h"
+#include "mlir/IR/AsmState.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/IR/TypeUtilities.h"
-#include "mlir/IR/Value.h"
-#include "mlir/IR/AsmState.h"
 #include "mlir/IR/Types.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Interfaces/FoldInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
-#include "mlir/Support/LLVM.h"
 #include "mlir/Parser/Parser.h"
+#include "mlir/Support/LLVM.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
-#include "mlir/IR/AffineExpr.h"
-#include "mlir/IR/AffineMap.h"
-#include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
 #include <numeric>
@@ -46,8 +50,7 @@ static LogicalResult parseShapeAndElem(AsmParser &parser,
                                        SmallVectorImpl<int64_t> &shape,
                                        Type &elementType,
                                        bool allowDynamic = true);
-static void printShapeAndElem(AsmPrinter &printer,
-                              ArrayRef<int64_t> shape,
+static void printShapeAndElem(AsmPrinter &printer, ArrayRef<int64_t> shape,
                               Type elementType);
 } // namespace pto
 } // namespace mlir
@@ -57,10 +60,12 @@ static void printShapeAndElem(AsmPrinter &printer,
 // =============================================================================
 
 // 解析逻辑：解析形如 "32x32" 的维度列表
-static ParseResult parseShape(AsmParser &parser, SmallVectorImpl<int64_t> &shape) {
+static ParseResult parseShape(AsmParser &parser,
+                              SmallVectorImpl<int64_t> &shape) {
   // parseDimensionList 会解析 "dim x dim x ...", 遇到无法解析为维度的字符停止
   // 参数 allowDynamic=true (允许 ?), withTrailingX=false (不吞掉末尾的 x)
-  if (parser.parseDimensionList(shape, /*allowDynamic=*/true, /*withTrailingX=*/false))
+  if (parser.parseDimensionList(shape, /*allowDynamic=*/true,
+                                /*withTrailingX=*/false))
     return failure();
   return success();
 }
@@ -68,14 +73,94 @@ static ParseResult parseShape(AsmParser &parser, SmallVectorImpl<int64_t> &shape
 // 打印逻辑：打印形如 "32x32" 的维度列表
 static void printShape(AsmPrinter &printer, ArrayRef<int64_t> shape) {
   for (auto it = shape.begin(); it != shape.end(); ++it) {
-    if (it != shape.begin()) printer << "x"; // 维度间的分隔符
+    if (it != shape.begin())
+      printer << "x"; // 维度间的分隔符
     if (*it == ShapedType::kDynamic)
       printer << "?";
     else
       printer << *it;
   }
-  // 注意：我们不在这里打印末尾的 'x'，因为 assemblyFormat 中已经写了 `x` $elementType
+  // 注意：我们不在这里打印末尾的 'x'，因为 assemblyFormat 中已经写了 `x`
+  // $elementType
 }
+
+static std::optional<pto::AddressSpace> getPTOMemorySpaceEnum(Type ty);
+enum class VerifierTargetArch {
+  A2A3,
+  A5,
+};
+static VerifierTargetArch getVerifierTargetArch(Operation *op);
+static std::optional<StringRef> getVerifierArchName(Operation *op);
+static bool isSupportedVecElemType(Type ty, bool allowBf16 = true,
+                                   bool allowInt8 = true);
+static bool isSupportedLoadStoreElemTypeA2A3(Type ty);
+static bool isSupportedGatherElemTypeA2A3(Type ty);
+static bool isSupportedGatherElemTypeA5(Type ty);
+static SmallVector<int64_t, 4> getShapeVec(Type ty);
+static SmallVector<int64_t, 4> getValidShapeVec(Type ty);
+static SmallVector<int64_t, 4> getValidShapeVec(Value value);
+static LogicalResult verifyTileBufCommon(Operation *op, Type ty,
+                                         StringRef name);
+static LogicalResult verifyTileBufSameShapeAndElem(Operation *op, Type lhs,
+                                                   Type rhs, StringRef lhsName,
+                                                   StringRef rhsName);
+static LogicalResult verifyTileBufSameValidShape(Operation *op, Type lhs,
+                                                 Type rhs, StringRef lhsName,
+                                                 StringRef rhsName);
+static LogicalResult verifyVecTileCommon(Operation *op, Type ty,
+                                         StringRef name);
+static LogicalResult verifyVecTileCommonA2A3(Operation *op, Type ty,
+                                             StringRef name);
+static LogicalResult verifyVecTileCommonA5(Operation *op, Type ty,
+                                           StringRef name);
+static LogicalResult verifyVecTileUnaryOp(Operation *op, Type srcTy, Type dstTy,
+                                          StringRef srcName = "src",
+                                          StringRef dstName = "dst",
+                                          bool allowBf16 = true,
+                                          bool allowInt8 = true);
+static LogicalResult verifyVecTileBinaryOp(Operation *op, Type src0Ty,
+                                           Type src1Ty, Type dstTy,
+                                           bool allowBf16 = true,
+                                           bool allowInt8 = true);
+static LogicalResult verifyAccTileCommon(Operation *op, Type ty,
+                                         StringRef name);
+static LogicalResult verifyAccTileCommonA2A3(Operation *op, Type ty,
+                                             StringRef name);
+static LogicalResult verifyAccTileCommonA5(Operation *op, Type ty,
+                                           StringRef name);
+static LogicalResult verifyMatTileOperands(Operation *op, Type lhsTy,
+                                           Type rhsTy, Type dstTy);
+static LogicalResult verifyMatTileOperandsA2A3(Operation *op, Type lhsTy,
+                                               Type rhsTy, Type dstTy);
+static LogicalResult verifyMatTileOperandsA5(Operation *op, Type lhsTy,
+                                             Type rhsTy, Type dstTy);
+static LogicalResult verifyGemvTileOperands(Operation *op, Type lhsTy,
+                                            Type rhsTy, Type dstTy);
+static LogicalResult verifyGemvTileOperandsA2A3(Operation *op, Type lhsTy,
+                                                Type rhsTy, Type dstTy);
+static LogicalResult verifyGemvTileOperandsA5(Operation *op, Type lhsTy,
+                                              Type rhsTy, Type dstTy);
+static LogicalResult verifyMatBiasTile(Operation *op, Type biasTy, Type dstTy,
+                                       bool requireFloatBias = false);
+static LogicalResult verifyMatBiasTileA2A3(Operation *op, Type biasTy,
+                                           Type dstTy,
+                                           bool requireFloatBias = false);
+static LogicalResult verifyMatBiasTileA5(Operation *op, Type biasTy, Type dstTy,
+                                         bool requireFloatBias = false);
+static LogicalResult verifyMatmulTypeTriple(Operation *op, Type lhsElemTy,
+                                            Type rhsElemTy, Type dstElemTy);
+static std::optional<pto::Layout> getLogicalViewLayout(Value value);
+static std::optional<pto::Layout>
+getTileBufLogicalLayout(pto::TileBufType type);
+static std::optional<int64_t> getConstantIntegerValue(Value value);
+static LogicalResult verifyPartialValidPattern(Operation *op, Type src0Ty,
+                                               Type src1Ty, Type dstTy);
+static bool isRowMajorTileBuf(Type ty);
+static ParseResult parseQuotedPipeToken(OpAsmParser &parser, PipeAttr &attr);
+static ParseResult parseQuotedEventToken(OpAsmParser &parser, EventAttr &attr);
+static ParseResult parseLegacyOrAttrPipe(OpAsmParser &parser, PipeAttr &attr);
+static ParseResult parseLegacyOrAttrEvent(OpAsmParser &parser, EventAttr &attr);
+static ParseResult parseI32LiteralAttr(OpAsmParser &parser, IntegerAttr &attr);
 
 #define GET_ENUM_CLASSES
 #include "PTO/IR/PTOEnums.cpp.inc"
@@ -88,9 +173,10 @@ static void printShape(AsmPrinter &printer, ArrayRef<int64_t> shape) {
 
 #include "PTO/IR/PTODialect.cpp.inc"
 
-static LogicalResult parseShapeAndElemStable(mlir::AsmParser &parser,
-                                             llvm::SmallVectorImpl<int64_t> &shape,
-                                             mlir::Type &elementType) {
+static LogicalResult
+parseShapeAndElemStable(mlir::AsmParser &parser,
+                        llvm::SmallVectorImpl<int64_t> &shape,
+                        mlir::Type &elementType) {
   if (failed(parser.parseLess()))
     return failure();
 
@@ -113,14 +199,14 @@ static int64_t getPTOTypeRank(Type type) {
       return shapedTy.getRank();
     return -1; // Unranked type
   }
-  
+
   // 2. 处理 PTO 自定义类型
   if (auto tvTy = dyn_cast<pto::TensorViewType>(type))
     return tvTy.getRank();
 
   if (auto tileTy = dyn_cast<pto::TileType>(type))
     return tileTy.getRank();
-    
+
   if (auto tileViewTy = dyn_cast<pto::PartitionTensorViewType>(type))
     return tileViewTy.getRank();
 
@@ -141,17 +227,88 @@ static bool isGmAddressSpaceAttr(Attribute memorySpace) {
   return false;
 }
 
+static VerifierTargetArch getVerifierTargetArch(Operation *op) {
+  auto module = op ? op->getParentOfType<ModuleOp>() : ModuleOp();
+  if (!module)
+    return VerifierTargetArch::A2A3;
+  auto arch = module->getAttrOfType<StringAttr>("pto.target_arch");
+  if (arch && arch.getValue().equals_insensitive("a5"))
+    return VerifierTargetArch::A5;
+  return VerifierTargetArch::A2A3;
+}
+
+static std::optional<StringRef> getVerifierArchName(Operation *op) {
+  auto module = op ? op->getParentOfType<ModuleOp>() : ModuleOp();
+  if (!module)
+    return std::nullopt;
+  if (auto arch = module->getAttrOfType<StringAttr>("pto.target_arch"))
+    return arch.getValue();
+  return std::nullopt;
+}
+
+static bool shouldBypassDecodedMemrefVerifier(Operation *op) {
+  if (!op)
+    return false;
+  for (Value operand : op->getOperands()) {
+    if (isa<MemRefType>(operand.getType()))
+      return true;
+    if (operand.getDefiningOp<pto::BindTileOp>())
+      return true;
+  }
+  return false;
+}
+
+static SmallVector<int64_t, 4>
+canonicalizeTileBufValidShape(ArrayRef<int64_t> validShape) {
+  SmallVector<int64_t, 4> canonical;
+  canonical.reserve(validShape.size());
+  for (int64_t dim : validShape)
+    canonical.push_back(dim < 0 ? ShapedType::kDynamic : dim);
+  return canonical;
+}
+
+template <typename FnA2A3, typename FnA5>
+static LogicalResult dispatchVerifierByArch(Operation *op, FnA2A3 &&verifyA2A3,
+                                            FnA5 &&verifyA5) {
+  if (shouldBypassDecodedMemrefVerifier(op))
+    return success();
+  switch (getVerifierTargetArch(op)) {
+  case VerifierTargetArch::A2A3:
+    return verifyA2A3();
+  case VerifierTargetArch::A5:
+    return verifyA5();
+  }
+}
+
+static std::optional<pto::AddressSpace> parsePtrAddressSpaceKeyword(StringRef keyword) {
+  return llvm::StringSwitch<std::optional<pto::AddressSpace>>(keyword)
+      .Case("gm", pto::AddressSpace::GM)
+      .Case("ub", pto::AddressSpace::VEC)
+      .Default(std::nullopt);
+}
+
+static StringRef printPtrAddressSpaceKeyword(pto::AddressSpace space) {
+  switch (space) {
+  case pto::AddressSpace::GM:
+  case pto::AddressSpace::Zero:
+    return "gm";
+  case pto::AddressSpace::VEC:
+    return "ub";
+  default:
+    return {};
+  }
+}
+
 static mlir::Type parsePTOTypeAllowNoBang(mlir::OpAsmParser &parser) {
   mlir::Type ty;
 
   mlir::OptionalParseResult opt = parser.parseOptionalType(ty);
 
-  if (opt.has_value()) {         
+  if (opt.has_value()) {
     if (failed(*opt))
-      return mlir::Type();       
-    return ty;                    
+      return mlir::Type();
+    return ty;
   }
-
 
   llvm::StringRef head;
   if (failed(parser.parseKeyword(&head)))
@@ -160,17 +317,18 @@ static mlir::Type parsePTOTypeAllowNoBang(mlir::OpAsmParser &parser) {
   mlir::MLIRContext *ctx = parser.getContext();
 
   auto parseShapeElemForOpParser =
-      [&](llvm::SmallVectorImpl<int64_t> &shape, mlir::Type &elem) -> mlir::LogicalResult {
-        if (failed(parser.parseLess()))
-          return failure();
-        if (failed(parser.parseDimensionList(shape, /*allowDynamic=*/true)))
-          return failure();
-        if (failed(parser.parseType(elem)))
-          return failure();
-        if (failed(parser.parseGreater()))
-          return failure();
-        return success();
-      };
+      [&](llvm::SmallVectorImpl<int64_t> &shape,
+          mlir::Type &elem) -> mlir::LogicalResult {
+    if (failed(parser.parseLess()))
+      return failure();
+    if (failed(parser.parseDimensionList(shape, /*allowDynamic=*/true)))
+      return failure();
+    if (failed(parser.parseType(elem)))
+      return failure();
+    if (failed(parser.parseGreater()))
+      return failure();
+    return success();
+  };
 
   if (head == "pto.tile_view") {
     llvm::SmallVector<int64_t, 4> shape;
@@ -194,17 +352,22 @@ static mlir::Type parsePTOTypeAllowNoBang(mlir::OpAsmParser &parser) {
     mlir::Type elem;
     if (failed(parser.parseType(elem)))
       return mlir::Type();
+    auto memorySpace = pto::AddressSpaceAttr::get(ctx, pto::AddressSpace::GM);
     if (succeeded(parser.parseOptionalComma())) {
-      // ptr no longer accepts an address space; consume the attr for recovery.
-      mlir::Attribute memorySpace;
-      (void)parser.parseAttribute(memorySpace);
-      parser.emitError(parser.getCurrentLocation(),
-                       "!pto.ptr no longer accepts address space; use !pto.ptr<elem>");
-      return mlir::Type();
+      StringRef memorySpaceKeyword;
+      if (failed(parser.parseKeyword(&memorySpaceKeyword)))
+        return mlir::Type();
+      auto parsed = parsePtrAddressSpaceKeyword(memorySpaceKeyword);
+      if (!parsed) {
+        parser.emitError(parser.getCurrentLocation(),
+                         "!pto.ptr address space must be `gm` or `ub`");
+        return mlir::Type();
+      }
+      memorySpace = pto::AddressSpaceAttr::get(ctx, *parsed);
     }
     if (failed(parser.parseGreater()))
       return mlir::Type();
-    return mlir::pto::PtrType::get(ctx, elem);
+    return mlir::pto::PtrType::get(ctx, elem, memorySpace);
   }
 
   if (head == "pto.tensor_view") {
@@ -218,44 +381,11 @@ static mlir::Type parsePTOTypeAllowNoBang(mlir::OpAsmParser &parser) {
   return mlir::Type();
 }
 
-
-ParseResult LoadOp::parse(OpAsmParser &parser, OperationState &result) {
-  OpAsmParser::UnresolvedOperand src;
-  if (parser.parseOperand(src))
-    return failure();
-
-  if (parser.parseOptionalAttrDict(result.attributes))
-    return failure();
-
-  if (parser.parseColon())
-    return failure();
-
-  Type srcTy = parsePTOTypeAllowNoBang(parser);
-  if (!srcTy) return parser.emitError(parser.getCurrentLocation(), "failed to parse source type");
-
-  if (parser.parseArrow()) return failure();
-
-  Type resTy = parsePTOTypeAllowNoBang(parser);
-  if (!resTy) return parser.emitError(parser.getCurrentLocation(), "failed to parse result type");
-
-  if (parser.resolveOperand(src, srcTy, result.operands))
-    return failure();
-
-  result.addTypes(resTy);
-  return success();
-}
-
-void LoadOp::print(OpAsmPrinter &p) {
-  p << " " << getSrc();
-
-  p.printOptionalAttrDict((*this)->getAttrs());
-  p << " : " << getSrc().getType() << " -> " << getResult().getType();
-}
-
 mlir::Type TensorViewType::parse(::mlir::AsmParser &parser) {
   SmallVector<int64_t, 4> shape;
   Type elementType;
-  if (failed(parseShapeAndElem(parser, shape, elementType, /*allowDynamic=*/true)))
+  if (failed(
+          parseShapeAndElem(parser, shape, elementType, /*allowDynamic=*/true)))
     return Type();
   return TensorViewType::get(parser.getContext(), shape, elementType);
 }
@@ -264,56 +394,51 @@ void TensorViewType::print(::mlir::AsmPrinter &printer) const {
   printShapeAndElem(printer, getShape(), getElementType());
 }
 
-//===----------------------------------------------------------------------===//
-// pto.store custom asm to support `-> ()` exactly (IR text unchanged)
-//===----------------------------------------------------------------------===//
+mlir::Type PtrType::parse(::mlir::AsmParser &parser) {
+  Type elementType;
+  if (failed(parser.parseLess()) || failed(parser.parseType(elementType)))
+    return {};
 
-ParseResult StoreOp::parse(OpAsmParser &parser, OperationState &result) {
-  OpAsmParser::UnresolvedOperand dst, src;
-  Type dstTy, srcTy;
+  auto memorySpace =
+      pto::AddressSpaceAttr::get(parser.getContext(), pto::AddressSpace::GM);
+  if (succeeded(parser.parseOptionalComma())) {
+    StringRef memorySpaceKeyword;
+    if (failed(parser.parseKeyword(&memorySpaceKeyword)))
+      return {};
+    auto parsed = parsePtrAddressSpaceKeyword(memorySpaceKeyword);
+    if (!parsed) {
+      parser.emitError(parser.getCurrentLocation(),
+                       "!pto.ptr address space must be `gm` or `ub`");
+      return {};
+    }
+    memorySpace = pto::AddressSpaceAttr::get(parser.getContext(), *parsed);
+  }
 
-  // %dst, %src
-  if (parser.parseOperand(dst) || parser.parseComma() || parser.parseOperand(src))
-    return failure();
-
-  // attr-dict
-  if (parser.parseOptionalAttrDict(result.attributes))
-    return failure();
-
-  // : (type(dst), type(src)) -> ()
-  if (parser.parseColon() || parser.parseLParen())
-    return failure();
-
-  dstTy = parsePTOTypeAllowNoBang(parser);
-  if (!dstTy) return parser.emitError(parser.getCurrentLocation(), "failed to parse dst type");
-  if (parser.parseComma()) return failure();
-  srcTy = parsePTOTypeAllowNoBang(parser);
-  if (!srcTy) return parser.emitError(parser.getCurrentLocation(), "failed to parse src type");
-  if (parser.parseRParen()) return failure();
-  if (parser.parseArrow() || parser.parseLParen() || parser.parseRParen()) return failure();
-
-  if (parser.resolveOperand(dst, dstTy, result.operands)) return failure();
-  if (parser.resolveOperand(src, srcTy, result.operands)) return failure();
-
-  return success();
+  if (failed(parser.parseGreater()))
+    return {};
+  return PtrType::get(parser.getContext(), elementType, memorySpace);
 }
 
-void StoreOp::print(OpAsmPrinter &p) {
-  p << " " << getDst() << ", " << getSrc();
-
-  p.printOptionalAttrDict((*this)->getAttrs());
-  p << " : (" << getDst().getType() << ", " << getSrc().getType() << ") -> ()";
+void PtrType::print(::mlir::AsmPrinter &printer) const {
+  printer << "<" << getElementType();
+  StringRef memorySpaceKeyword =
+      printPtrAddressSpaceKeyword(getMemorySpace().getAddressSpace());
+  if (!memorySpaceKeyword.empty())
+    printer << ", " << memorySpaceKeyword;
+  printer << ">";
 }
 
 //===----------------------------------------------------------------------===//
 // pto.tdivs custom asm to support both:
-//   pto.tdivs ins(%src, %scalar : !pto.tile_buf<...>, f32) outs(%dst : !pto.tile_buf<...>)
-//   pto.tdivs ins(%scalar, %src : f32, !pto.tile_buf<...>) outs(%dst : !pto.tile_buf<...>)
+//   pto.tdivs ins(%src, %scalar : !pto.tile_buf<...>, f32) outs(%dst :
+//   !pto.tile_buf<...>) pto.tdivs ins(%scalar, %src : f32, !pto.tile_buf<...>)
+//   outs(%dst : !pto.tile_buf<...>)
 // The operand order in the op remains (src, scalar, dst); order is determined
 // by the type of the first operand in the textual format.
 //===----------------------------------------------------------------------===//
 
-ParseResult mlir::pto::TDivSOp::parse(OpAsmParser &parser, OperationState &result) {
+ParseResult mlir::pto::TDivSOp::parse(OpAsmParser &parser,
+                                      OperationState &result) {
   OpAsmParser::UnresolvedOperand op0, op1, dst;
   Type ty0, ty1, dstTy;
 
@@ -335,16 +460,20 @@ ParseResult mlir::pto::TDivSOp::parse(OpAsmParser &parser, OperationState &resul
   auto tile0 = dyn_cast<mlir::pto::TileBufType>(ty0);
   auto tile1 = dyn_cast<mlir::pto::TileBufType>(ty1);
   if ((tile0 && tile1) || (!tile0 && !tile1))
-    return parser.emitError(parser.getCurrentLocation(),
-                            "expected exactly one tile_buf operand and one scalar operand");
+    return parser.emitError(
+        parser.getCurrentLocation(),
+        "expected exactly one tile_buf operand and one scalar operand");
 
   if (!dyn_cast<mlir::pto::TileBufType>(dstTy))
     return parser.emitError(parser.getCurrentLocation(),
                             "expected outs type to be !pto.tile_buf<...>");
 
-  // Determine order based on types: if first operand is tile_buf, order is (tile, scalar)
-  // Otherwise, order is (scalar, tile)
+  // Determine order based on types: if first operand is tile_buf, order is
+  // (tile, scalar) Otherwise, order is (scalar, tile)
   const bool scalarFirst = (tile1 != nullptr);
+  attrs.set("pto.tdivs.order",
+            StringAttr::get(parser.getContext(),
+                            scalarFirst ? "scalar_tile" : "tile_scalar"));
 
   if (!scalarFirst) {
     // ins(%src, %scalar : tile_buf, scalar_ty)
@@ -368,51 +497,43 @@ ParseResult mlir::pto::TDivSOp::parse(OpAsmParser &parser, OperationState &resul
 }
 
 void mlir::pto::TDivSOp::print(OpAsmPrinter &p) {
-  // Determine order based on operand types
-  // If src is tile_buf and scalar is not, print (src, scalar)
-  // If src is scalar and scalar is tile_buf, print (scalar, src)
-  auto srcType = getSrc().getType();
-  auto scalarType = getScalar().getType();
-  
-  bool srcIsTile = isa<mlir::pto::TileBufType>(srcType);
-  bool scalarIsTile = isa<mlir::pto::TileBufType>(scalarType);
-  
+  auto orderAttr = (*this)->getAttrOfType<StringAttr>("pto.tdivs.order");
+  StringRef order = orderAttr ? orderAttr.getValue() : StringRef("tile_scalar");
+
   p << " ins(";
-  if (srcIsTile && !scalarIsTile) {
-    // Print: (tile, scalar) - operands are already in correct order
-    p << getSrc() << ", " << getScalar() << " : "
-      << getSrc().getType() << ", " << getScalar().getType();
-  } else if (!srcIsTile && scalarIsTile) {
-    // Print: (scalar, tile) - need to swap operands in output
-    p << getScalar() << ", " << getSrc() << " : "
-      << getScalar().getType() << ", " << getSrc().getType();
+  if (order == "scalar_tile") {
+    p << getScalar() << ", " << getSrc() << " : " << getScalar().getType()
+      << ", " << getSrc().getType();
   } else {
-    // Default: assume src is tile (should not happen if types are correct)
-    p << getSrc() << ", " << getScalar() << " : "
-      << getSrc().getType() << ", " << getScalar().getType();
+    p << getSrc() << ", " << getScalar() << " : " << getSrc().getType() << ", "
+      << getScalar().getType();
   }
   p << ") outs(" << getDst() << " : " << getDst().getType() << ")";
 
-  p.printOptionalAttrDict((*this)->getAttrs());
+  p.printOptionalAttrDict((*this)->getAttrs(), {"pto.tdivs.order"});
 }
-
 
 //===----------------------------------------------------------------------===//
 // pto.tgather custom asm to support both:
-//   pto.tgather ins(%src, %indices : !pto.tile_buf<...>, !pto.tile_buf<...>) outs(%dst : !pto.tile_buf<...>)
-//   pto.tgather ins(%src, {maskPattern = #pto.mask_pattern<P0101>} : !pto.tile_buf<...>) outs(%dst : !pto.tile_buf<...>)
+//   pto.tgather ins(%src, %indices : !pto.tile_buf<...>, !pto.tile_buf<...>)
+//   outs(%dst : !pto.tile_buf<...>) pto.tgather ins(%src, {maskPattern =
+//   #pto.mask_pattern<P0101>} : !pto.tile_buf<...>) outs(%dst :
+//   !pto.tile_buf<...>)
 //
 // Legacy syntax support (for existing test artifacts):
-//   pto.tgather ins(%src : !pto.tile_buf<...>, %indices : !pto.tile_buf<...>) outs(%dst : !pto.tile_buf<...>) [maskPattern = ...]
+//   pto.tgather ins(%src : !pto.tile_buf<...>, %indices : !pto.tile_buf<...>)
+//   outs(%dst : !pto.tile_buf<...>) [maskPattern = ...]
 //===----------------------------------------------------------------------===//
 
-ParseResult mlir::pto::TGatherOp::parse(OpAsmParser &parser, OperationState &result) {
+ParseResult mlir::pto::TGatherOp::parse(OpAsmParser &parser,
+                                        OperationState &result) {
   OpAsmParser::UnresolvedOperand src, dst, indices;
   Type srcTy, dstTy, indicesTy;
   bool hasIndices = false;
 
   // ins(...)
-  if (parser.parseKeyword("ins") || parser.parseLParen() || parser.parseOperand(src))
+  if (parser.parseKeyword("ins") || parser.parseLParen() ||
+      parser.parseOperand(src))
     return failure();
 
   // New-style: ins(%src, <indices-or-{maskPattern=...}> : ...)
@@ -428,8 +549,9 @@ ParseResult mlir::pto::TGatherOp::parse(OpAsmParser &parser, OperationState &res
 
       auto mp = llvm::dyn_cast<mlir::pto::MaskPatternAttr>(rawMaskAttr);
       if (!mp)
-        return parser.emitError(parser.getCurrentLocation(),
-                                "expected #pto.mask_pattern<Pxxxx> for maskPattern");
+        return parser.emitError(
+            parser.getCurrentLocation(),
+            "expected #pto.mask_pattern<Pxxxx> for maskPattern");
 
       result.addAttribute("maskPattern", mp);
 
@@ -438,7 +560,8 @@ ParseResult mlir::pto::TGatherOp::parse(OpAsmParser &parser, OperationState &res
     } else {
       // Index form: ins(%src, %indices : srcTy, indicesTy)
       if (parser.parseOperand(indices) || parser.parseColonType(srcTy) ||
-          parser.parseComma() || parser.parseType(indicesTy) || parser.parseRParen())
+          parser.parseComma() || parser.parseType(indicesTy) ||
+          parser.parseRParen())
         return failure();
       hasIndices = true;
     }
@@ -451,13 +574,15 @@ ParseResult mlir::pto::TGatherOp::parse(OpAsmParser &parser, OperationState &res
       return failure();
     hasIndices = true;
   } else {
-    return parser.emitError(parser.getCurrentLocation(),
-                            "expected ',' or ':' after src operand in ins(...)");
+    return parser.emitError(
+        parser.getCurrentLocation(),
+        "expected ',' or ':' after src operand in ins(...)");
   }
 
   // outs(...)
   if (parser.parseKeyword("outs") || parser.parseLParen() ||
-      parser.parseOperand(dst) || parser.parseColonType(dstTy) || parser.parseRParen())
+      parser.parseOperand(dst) || parser.parseColonType(dstTy) ||
+      parser.parseRParen())
     return failure();
 
   // Optional legacy: maskPattern = #pto.mask_pattern<Pxxxx>
@@ -469,8 +594,9 @@ ParseResult mlir::pto::TGatherOp::parse(OpAsmParser &parser, OperationState &res
       return failure();
     auto mp = llvm::dyn_cast<mlir::pto::MaskPatternAttr>(rawMaskAttr);
     if (!mp)
-      return parser.emitError(parser.getCurrentLocation(),
-                              "expected #pto.mask_pattern<Pxxxx> for maskPattern");
+      return parser.emitError(
+          parser.getCurrentLocation(),
+          "expected #pto.mask_pattern<Pxxxx> for maskPattern");
     result.addAttribute("maskPattern", mp);
   }
 
@@ -516,17 +642,15 @@ ParseResult mlir::pto::MakeTensorViewOp::parse(OpAsmParser &parser,
     return failure();
 
   // , shape = [ ... ]
-  if (parser.parseComma() || parser.parseKeyword("shape") || parser.parseEqual() ||
-      parser.parseLSquare() ||
-      parser.parseOperandList(shapeOps) ||
-      parser.parseRSquare())
+  if (parser.parseComma() || parser.parseKeyword("shape") ||
+      parser.parseEqual() || parser.parseLSquare() ||
+      parser.parseOperandList(shapeOps) || parser.parseRSquare())
     return failure();
 
   // strides = [ ... ]
-  if (parser.parseKeyword("strides") || parser.parseEqual() ||
-      parser.parseLSquare() ||
-      parser.parseOperandList(strideOps) ||
-      parser.parseRSquare())
+  if (parser.parseComma() || parser.parseKeyword("strides") ||
+      parser.parseEqual() || parser.parseLSquare() ||
+      parser.parseOperandList(strideOps) || parser.parseRSquare())
     return failure();
 
   // attr-dict
@@ -570,14 +694,14 @@ void mlir::pto::MakeTensorViewOp::print(OpAsmPrinter &p) {
 
   p << ", shape = [";
   p.printOperands(getShape());
-  p << "] ";
+  p << "]";
 
-  p << "strides = [";
+  p << ", strides = [";
   p.printOperands(getStrides());
   p << "]";
 
   p.printOptionalAttrDict((*this)->getAttrs(),
-                        /*elidedAttrs=*/{"operandSegmentSizes"});
+                          /*elidedAttrs=*/{"operandSegmentSizes"});
 
   p << " : " << getResult().getType();
 }
@@ -601,9 +725,41 @@ static unsigned getElemByteSize(Type ty) {
   return 0;
 }
 
-static std::optional<mlir::pto::Layout>
-inferLayout(ArrayRef<int64_t> shape, ArrayRef<int64_t> strides,
-            unsigned elemBytes) {
+static bool isSupportedLoadStoreElemTypeA2A3(Type ty) {
+  if (ty.isF16() || ty.isBF16() || ty.isF32())
+    return true;
+  if (auto it = dyn_cast<IntegerType>(ty)) {
+    unsigned width = it.getWidth();
+    return width == 8 || width == 16 || width == 32 || width == 64;
+  }
+  return false;
+}
+
+static bool isSupportedGatherElemTypeA2A3(Type ty) {
+  if (ty.isF16() || ty.isF32())
+    return true;
+  if (auto it = dyn_cast<IntegerType>(ty)) {
+    unsigned width = it.getWidth();
+    return width == 16 || width == 32;
+  }
+  return false;
+}
+
+static bool isSupportedGatherElemTypeA5(Type ty) {
+  if (isSupportedGatherElemTypeA2A3(ty) || ty.isBF16())
+    return true;
+  if (auto ft = dyn_cast<FloatType>(ty)) {
+    unsigned width = ft.getWidth();
+    return width == 8;
+  }
+  if (auto it = dyn_cast<IntegerType>(ty))
+    return it.getWidth() == 8 || it.getWidth() == 16 || it.getWidth() == 32;
+  return false;
+}
+
+static std::optional<mlir::pto::Layout> inferLayout(ArrayRef<int64_t> shape,
+                                                    ArrayRef<int64_t> strides,
+                                                    unsigned elemBytes) {
   if (shape.size() != strides.size() || elemBytes == 0)
     return std::nullopt;
 
@@ -642,6 +798,196 @@ inferLayout(ArrayRef<int64_t> shape, ArrayRef<int64_t> strides,
   return mlir::pto::Layout::ND; // fallback
 }
 
+static std::optional<pto::Layout> getLogicalViewLayout(Value value) {
+  if (!value)
+    return std::nullopt;
+  if (auto part = value.getDefiningOp<pto::PartitionViewOp>())
+    return getLogicalViewLayout(part.getSource());
+  if (auto make = value.getDefiningOp<pto::MakeTensorViewOp>()) {
+    auto tvTy = dyn_cast<pto::TensorViewType>(make.getResult().getType());
+    if (!tvTy)
+      return std::nullopt;
+    SmallVector<int64_t> shape(tvTy.getShape().begin(), tvTy.getShape().end());
+    SmallVector<int64_t> strides;
+    strides.reserve(make.getStrides().size());
+    for (Value stride : make.getStrides()) {
+      auto cst = getConstIndexValue(stride);
+      if (!cst)
+        return std::nullopt;
+      strides.push_back(*cst);
+    }
+    return inferLayout(shape, strides, getElemByteSize(tvTy.getElementType()));
+  }
+  return std::nullopt;
+}
+
+static std::optional<pto::Layout>
+getTileBufLogicalLayout(pto::TileBufType type) {
+  if (!type)
+    return std::nullopt;
+  int32_t sl = type.getSLayoutValueI32();
+  int32_t bl = type.getBLayoutValueI32();
+  if (sl != static_cast<int32_t>(pto::SLayout::NoneBox))
+    return pto::Layout::NZ;
+  if (bl == static_cast<int32_t>(pto::BLayout::RowMajor))
+    return pto::Layout::ND;
+  if (bl == static_cast<int32_t>(pto::BLayout::ColMajor))
+    return pto::Layout::DN;
+  return std::nullopt;
+}
+
+static bool isRowMajorTileBuf(Type ty) {
+  auto tb = mlir::dyn_cast<pto::TileBufType>(ty);
+  return tb && tb.getBLayoutValueI32() ==
+                   static_cast<int32_t>(pto::BLayout::RowMajor);
+}
+
+static LogicalResult verifyRowReductionSrcLayout(Operation *op, Type ty,
+                                                 StringRef name) {
+  if (failed(verifyTileBufCommon(op, ty, name)))
+    return failure();
+  auto as = getPTOMemorySpaceEnum(ty);
+  if (!as || *as != pto::AddressSpace::VEC)
+    return op->emitOpError()
+           << "expects " << name << " to be in the vec address space";
+  if (auto tb = dyn_cast<pto::TileBufType>(ty)) {
+    if (tb.getBLayoutValueI32() != static_cast<int32_t>(pto::BLayout::RowMajor))
+      return op->emitOpError()
+             << "expects " << name << " to use the row_major blayout";
+  }
+  if (auto mr = dyn_cast<MemRefType>(ty))
+    (void)mr;
+  if (auto tb = dyn_cast<pto::TileBufType>(ty)) {
+    if (tb.getSLayoutValueI32() != static_cast<int32_t>(pto::SLayout::NoneBox))
+      return op->emitOpError()
+             << "expects " << name << " to use the none_box slayout";
+  }
+  if (auto tb = dyn_cast<pto::TileBufType>(ty)) {
+    auto layout = getTileBufLogicalLayout(tb);
+    if (layout && *layout != pto::Layout::ND)
+      return op->emitOpError()
+             << "expects " << name << " to use an ND-style tile layout";
+  }
+  return success();
+}
+
+static LogicalResult verifyRowReductionDstLayout(Operation *op, Type ty,
+                                                 StringRef name) {
+  if (failed(verifyTileBufCommon(op, ty, name)))
+    return failure();
+  auto as = getPTOMemorySpaceEnum(ty);
+  if (!as || *as != pto::AddressSpace::VEC)
+    return op->emitOpError()
+           << "expects " << name << " to be in the vec address space";
+  if (auto tb = dyn_cast<pto::TileBufType>(ty)) {
+    if (tb.getSLayoutValueI32() != static_cast<int32_t>(pto::SLayout::NoneBox))
+      return op->emitOpError()
+             << "expects " << name << " to use the none_box slayout";
+  }
+  if (auto tb = dyn_cast<pto::TileBufType>(ty)) {
+    if (tb.getBLayoutValueI32() !=
+            static_cast<int32_t>(pto::BLayout::RowMajor) &&
+        tb.getBLayoutValueI32() != static_cast<int32_t>(pto::BLayout::ColMajor))
+      return op->emitOpError() << "expects " << name
+                               << " to use the row_major or col_major blayout";
+  }
+  if (auto mr = dyn_cast<MemRefType>(ty))
+    (void)mr;
+  if (auto tb = dyn_cast<pto::TileBufType>(ty)) {
+    auto layout = getTileBufLogicalLayout(tb);
+    if (layout && *layout == pto::Layout::DN) {
+      auto shape = getShapeVec(ty);
+      if (shape.size() == 2 && shape[1] != ShapedType::kDynamic &&
+          shape[1] != 1)
+        return op->emitOpError()
+               << "expects DN-style " << name << " to have shape[1] == 1";
+      return success();
+    }
+    if (layout && *layout == pto::Layout::ND)
+      return success();
+    if (layout)
+      return op->emitOpError()
+             << "expects " << name
+             << " to use a DN-style column vector tile or legacy ND-style tile";
+  }
+  return success();
+  auto valid = getValidShapeVec(ty);
+  if (valid.size() != 2)
+    return op->emitOpError()
+           << "expects " << name << " to have rank-2 valid_shape";
+  if (valid[1] != ShapedType::kDynamic && valid[1] != 1)
+    return op->emitOpError() << "expects " << name << " valid_shape[1] to be 1";
+  return success();
+}
+
+static LogicalResult verifyRowReductionValidRegion(Operation *op, Type srcTy,
+                                                   Type dstTy) {
+  auto srcValid = getValidShapeVec(srcTy);
+  auto dstValid = getValidShapeVec(dstTy);
+  if (srcValid.size() != 2 || dstValid.size() != 2)
+    return op->emitOpError("expects src and dst to have rank-2 valid_shape");
+  if (srcValid[0] != ShapedType::kDynamic && srcValid[0] == 0)
+    return op->emitOpError("expects src valid_shape[0] to be non-zero");
+  if (srcValid[1] != ShapedType::kDynamic && srcValid[1] == 0)
+    return op->emitOpError("expects src valid_shape[1] to be non-zero");
+  if (srcValid[0] != ShapedType::kDynamic &&
+      dstValid[0] != ShapedType::kDynamic && srcValid[0] != dstValid[0])
+    return op->emitOpError(
+        "expects src and dst to have the same valid_shape[0]");
+  if (dstValid[1] != ShapedType::kDynamic && dstValid[1] != 1)
+    return op->emitOpError("expects dst valid_shape[1] to be 1");
+  return success();
+}
+
+static LogicalResult verifyNDStyleVecTile(Operation *op, Type ty,
+                                          StringRef name) {
+  if (failed(verifyTileBufCommon(op, ty, name)))
+    return failure();
+  auto as = getPTOMemorySpaceEnum(ty);
+  if (!as || *as != pto::AddressSpace::VEC)
+    return op->emitOpError()
+           << "expects " << name << " to be in the vec address space";
+  if (auto tb = dyn_cast<pto::TileBufType>(ty)) {
+    if (tb.getBLayoutValueI32() != static_cast<int32_t>(pto::BLayout::RowMajor))
+      return op->emitOpError()
+             << "expects " << name << " to use the row_major blayout";
+    if (tb.getSLayoutValueI32() != static_cast<int32_t>(pto::SLayout::NoneBox))
+      return op->emitOpError()
+             << "expects " << name << " to use the none_box slayout";
+  }
+  return success();
+}
+
+static LogicalResult verifyColReductionValidRegion(Operation *op, Type srcTy,
+                                                   Type dstTy,
+                                                   bool requireNonZeroSrc) {
+  auto srcValid = getValidShapeVec(srcTy);
+  auto dstValid = getValidShapeVec(dstTy);
+  if (srcValid.size() != 2 || dstValid.size() != 2)
+    return op->emitOpError("expects src and dst to have rank-2 valid_shape");
+  if (requireNonZeroSrc) {
+    if (srcValid[0] != ShapedType::kDynamic && srcValid[0] == 0)
+      return op->emitOpError("expects src valid_shape[0] to be non-zero");
+    if (srcValid[1] != ShapedType::kDynamic && srcValid[1] == 0)
+      return op->emitOpError("expects src valid_shape[1] to be non-zero");
+  }
+  if (srcValid[1] != ShapedType::kDynamic &&
+      dstValid[1] != ShapedType::kDynamic && srcValid[1] != dstValid[1])
+    return op->emitOpError(
+        "expects src and dst to have the same valid_shape[1]");
+  return success();
+}
+
+static std::optional<int64_t> getConstantIntegerValue(Value value) {
+  if (!value)
+    return std::nullopt;
+  if (auto arithCst = value.getDefiningOp<arith::ConstantOp>()) {
+    if (auto intAttr = dyn_cast<IntegerAttr>(arithCst.getValue()))
+      return intAttr.getInt();
+  }
+  return std::nullopt;
+}
+
 LogicalResult mlir::pto::MakeTensorViewOp::verify() {
   auto tvTy = dyn_cast<mlir::pto::TensorViewType>(getResult().getType());
   if (!tvTy)
@@ -652,22 +998,24 @@ LogicalResult mlir::pto::MakeTensorViewOp::verify() {
     return emitOpError("ptr operand must be !pto.ptr<...>");
 
   if (pty.getElementType() != tvTy.getElementType())
-    return emitOpError() << "ptr element type must match tensor_view element type, but got ptr="
-                         << pty.getElementType() << " view=" << tvTy.getElementType();
+    return emitOpError() << "ptr element type must match tensor_view element "
+                            "type, but got ptr="
+                         << pty.getElementType()
+                         << " view=" << tvTy.getElementType();
 
   int64_t rank = tvTy.getRank();
 
-  if ((int64_t)getShape().size() != rank || (int64_t)getStrides().size() != rank)
-    return emitOpError() << "shape/strides operand counts must match tensor_view rank="
-                         << rank;
+  if ((int64_t)getShape().size() != rank ||
+      (int64_t)getStrides().size() != rank)
+    return emitOpError()
+           << "shape/strides operand counts must match tensor_view rank="
+           << rank;
 
   // Detect dynamic shape/stride.
-  bool hasDynamicShape = llvm::any_of(tvTy.getShape(), [](int64_t v) {
-    return v == ShapedType::kDynamic;
-  });
-  bool hasDynamicStride = llvm::any_of(getStrides(), [](Value s) {
-    return !getConstIndexValue(s).has_value();
-  });
+  bool hasDynamicShape = llvm::any_of(
+      tvTy.getShape(), [](int64_t v) { return v == ShapedType::kDynamic; });
+  bool hasDynamicStride = llvm::any_of(
+      getStrides(), [](Value s) { return !getConstIndexValue(s).has_value(); });
 
   auto layoutAttr = getLayoutAttr();
 
@@ -689,15 +1037,79 @@ LogicalResult mlir::pto::MakeTensorViewOp::verify() {
     strideInts.push_back(*val);
   }
 
-  bool allStaticShape =
-      llvm::none_of(tvTy.getShape(), [](int64_t v) { return v == ShapedType::kDynamic; });
+  bool allStaticShape = llvm::none_of(
+      tvTy.getShape(), [](int64_t v) { return v == ShapedType::kDynamic; });
 
   if (layoutAttr && allStaticShape && allStaticStride) {
-    SmallVector<int64_t> shapeInts(tvTy.getShape().begin(), tvTy.getShape().end());
+    SmallVector<int64_t> shapeInts(tvTy.getShape().begin(),
+                                   tvTy.getShape().end());
     if (auto inferred = inferLayout(shapeInts, strideInts,
                                     getElemByteSize(tvTy.getElementType()))) {
       (void)inferred;
     }
+  }
+
+  return success();
+}
+
+LogicalResult mlir::pto::PartitionViewOp::verify() {
+  auto srcTy = dyn_cast<mlir::pto::TensorViewType>(getSource().getType());
+  auto resTy =
+      dyn_cast<mlir::pto::PartitionTensorViewType>(getResult().getType());
+  if (!srcTy || !resTy)
+    return emitOpError(
+        "expects tensor_view source and partition_tensor_view result");
+
+  if (srcTy.getElementType() != resTy.getElementType())
+    return emitOpError()
+           << "element type mismatch between source and result: src="
+           << srcTy.getElementType() << " result=" << resTy.getElementType();
+
+  int64_t srcRank = srcTy.getRank();
+  if ((int64_t)getOffsets().size() != srcRank)
+    return emitOpError() << "offset count (" << getOffsets().size()
+                         << ") must match source rank (" << srcRank << ")";
+
+  if ((int64_t)getSizes().size() != srcRank)
+    return emitOpError() << "size count (" << getSizes().size()
+                         << ") must match source rank (" << srcRank << ")";
+
+  ArrayRef<int64_t> srcShape = srcTy.getShape();
+  ArrayRef<int64_t> resShape = resTy.getShape();
+  bool sameRank = resTy.getRank() == srcRank;
+
+  for (int64_t i = 0; i < srcRank; ++i) {
+    auto offVal = getConstIndexValue(getOffsets()[i]);
+    auto sizeVal = getConstIndexValue(getSizes()[i]);
+
+    if (offVal && *offVal < 0)
+      return emitOpError() << "offset at dim " << i
+                           << " must be non-negative, got " << *offVal;
+
+    if (sizeVal && *sizeVal <= 0)
+      return emitOpError() << "size at dim " << i << " must be positive, got "
+                           << *sizeVal;
+
+    if (sameRank && sizeVal) {
+      int64_t resDim = resShape[i];
+      if (resDim != ShapedType::kDynamic && *sizeVal != resDim)
+        return emitOpError() << "size/result mismatch at dim " << i
+                             << ": size operand=" << *sizeVal
+                             << " result type dim=" << resDim;
+    }
+
+    int64_t srcDim = srcShape[i];
+    if (srcDim == ShapedType::kDynamic)
+      continue;
+
+    if (sizeVal && *sizeVal > srcDim)
+      return emitOpError() << "size at dim " << i << " (" << *sizeVal
+                           << ") exceeds static source dim (" << srcDim << ")";
+
+    if (offVal && sizeVal && (*offVal + *sizeVal > srcDim))
+      return emitOpError() << "offset+size at dim " << i << " ("
+                           << (*offVal + *sizeVal)
+                           << ") exceeds static source dim (" << srcDim << ")";
   }
 
   return success();
@@ -718,12 +1130,58 @@ LogicalResult mlir::pto::AddPtrOp::verify() {
   return success();
 }
 
+LogicalResult mlir::pto::CastPtrOp::verify() {
+  Type inputType = getInput().getType();
+  Type resultType = getResult().getType();
 
-//===----------------------------------------------------------------------===//
-// PTODialect
-//===----------------------------------------------------------------------===//
+  auto inputPtrType = dyn_cast<mlir::pto::PtrType>(inputType);
+  auto resultPtrType = dyn_cast<mlir::pto::PtrType>(resultType);
+  auto inputMemRefType = dyn_cast<BaseMemRefType>(inputType);
+  bool inputIsInteger = isa<IntegerType>(inputType);
+  bool resultIsInteger = isa<IntegerType>(resultType);
+
+  if (!inputPtrType && !inputMemRefType && !inputIsInteger)
+    return emitOpError("input must be an integer, memref, or !pto.ptr<...>");
+  if (!resultPtrType && !resultIsInteger)
+    return emitOpError("result must be an integer or !pto.ptr<...>");
+
+  if (inputIsInteger && resultIsInteger)
+    return emitOpError("integer-to-integer cast is not a ptr cast");
+
+  if (inputMemRefType && resultIsInteger)
+    return emitOpError("memref-to-integer cast is unsupported");
+
+  if (inputMemRefType && resultPtrType) {
+    auto memrefSpace = dyn_cast_or_null<mlir::pto::AddressSpaceAttr>(
+        inputMemRefType.getMemorySpace());
+    auto resultSpace = resultPtrType.getMemorySpace();
+    if (memrefSpace && memrefSpace != resultSpace)
+      return emitOpError("memref-to-ptr cast must stay within the same PTO memory space");
+  }
+
+  if (inputPtrType && resultPtrType &&
+      inputPtrType.getMemorySpace() != resultPtrType.getMemorySpace()) {
+    return emitOpError("ptr-to-ptr cast must stay within the same PTO memory space");
+  }
+
+  return success();
+}
+
+namespace {
+
+struct PTODialectFoldInterface : public DialectFoldInterface {
+  using DialectFoldInterface::DialectFoldInterface;
+
+  bool shouldMaterializeInto(Region *region) const final {
+    return isa<mlir::pto::SimdVecScopeOp>(region->getParentOp());
+  }
+};
+
+} // namespace
 
 void PTODialect::initialize() {
+  addInterfaces<PTODialectFoldInterface>();
+
   addTypes<
 #define GET_TYPEDEF_LIST
 #include "PTO/IR/PTOTypeDefs.cpp.inc"
@@ -740,8 +1198,9 @@ void PTODialect::initialize() {
       >();
 }
 
-
 AddressSpaceAttr mlir::pto::getPTOAddressSpaceAttr(Type type) {
+  if (auto ptrType = dyn_cast<PtrType>(type))
+    return ptrType.getMemorySpace();
   auto memRefType = dyn_cast<BaseMemRefType>(type);
   assert(memRefType && "input type must be a memref type");
   auto scopeAttr = dyn_cast<AddressSpaceAttr>(memRefType.getMemorySpace());
@@ -751,10 +1210,126 @@ AddressSpaceAttr mlir::pto::getPTOAddressSpaceAttr(Type type) {
 
 bool mlir::pto::isScalarPtrOrMemRef(Type type) {
   if (auto pty = dyn_cast<mlir::pto::PtrType>(type))
-    return true;
+    return static_cast<bool>(pty);
   if (auto memTy = dyn_cast<MemRefType>(type))
     return isGmAddressSpaceAttr(memTy.getMemorySpace());
   return false;
+}
+
+bool mlir::pto::hasExplicitPTOEntryAttr(func::FuncOp func) {
+  return func && (func->hasAttrOfType<UnitAttr>(kPTOEntryAttrName) ||
+                  func->hasAttrOfType<UnitAttr>(kLegacyHACCEntryAttrName));
+}
+
+static constexpr StringLiteral kEffectivePTOEntryAttrName =
+    "pto.internal.entry";
+
+static SmallVector<func::FuncOp> getPTOFunctionDefinitions(ModuleOp module) {
+  SmallVector<func::FuncOp> defs;
+  if (!module)
+    return defs;
+  for (auto func : module.getOps<func::FuncOp>()) {
+    if (!func.isDeclaration())
+      defs.push_back(func);
+  }
+  return defs;
+}
+
+bool mlir::pto::isPTOEntryFunction(func::FuncOp func) {
+  if (!func || func.isDeclaration())
+    return false;
+  if (auto attr = func->getAttrOfType<BoolAttr>(kEffectivePTOEntryAttrName))
+    return attr.getValue();
+  if (hasExplicitPTOEntryAttr(func))
+    return true;
+
+  ModuleOp module = func->getParentOfType<ModuleOp>();
+  if (!module)
+    return false;
+  SmallVector<func::FuncOp> defs = getPTOFunctionDefinitions(module);
+  return defs.size() == 1 && defs.front() == func;
+}
+
+LogicalResult mlir::pto::validatePTOEntryFunctions(ModuleOp module) {
+  if (!module)
+    return success();
+
+  for (auto func : module.getOps<func::FuncOp>()) {
+    if (!hasExplicitPTOEntryAttr(func))
+      continue;
+    if (func.isDeclaration()) {
+      return func.emitOpError() << "`" << kPTOEntryAttrName
+                                << "` is only valid on function definitions";
+    }
+  }
+
+  for (auto func : module.getOps<func::FuncOp>()) {
+    if (!isPTOEntryFunction(func))
+      continue;
+    if (func.getFunctionType().getNumResults() != 0) {
+      return func.emitOpError() << "PTO entry functions must return void";
+    }
+  }
+  return success();
+}
+
+void mlir::pto::annotatePTOEntryFunctions(ModuleOp module) {
+  if (!module)
+    return;
+
+  SmallVector<func::FuncOp> defs = getPTOFunctionDefinitions(module);
+  for (auto func : module.getOps<func::FuncOp>())
+    func->removeAttr(kEffectivePTOEntryAttrName);
+
+  if (defs.empty())
+    return;
+  if (defs.size() == 1) {
+    defs.front()->setAttr(kEffectivePTOEntryAttrName,
+                          BoolAttr::get(module.getContext(), true));
+    return;
+  }
+
+  for (auto func : defs) {
+    func->setAttr(
+        kEffectivePTOEntryAttrName,
+        BoolAttr::get(module.getContext(), hasExplicitPTOEntryAttr(func)));
+  }
+}
+
+std::string mlir::pto::getOpLibDTypeName(Type type) {
+  if (type.isF16())
+    return "f16";
+  if (type.isF32())
+    return "f32";
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  type.print(os);
+  StringRef printed = text;
+  // OP-Lib template metadata uses `u16/u32/u8` keys while PTO IR prints
+  // unsigned integer element types as `ui16/ui32/ui8`.
+  if (printed.starts_with("ui"))
+    return ("u" + printed.drop_front(2)).str();
+  if (printed.starts_with("si"))
+    return ("i" + printed.drop_front(2)).str();
+  return os.str();
+}
+
+std::string mlir::pto::getOpLibCmpModeName(CmpMode cmpMode) {
+  switch (cmpMode) {
+  case CmpMode::EQ:
+    return "EQ";
+  case CmpMode::NE:
+    return "NE";
+  case CmpMode::LT:
+    return "LT";
+  case CmpMode::LE:
+    return "LE";
+  case CmpMode::GT:
+    return "GT";
+  case CmpMode::GE:
+    return "GE";
+  }
+  return "EQ";
 }
 
 //===----------------------------------------------------------------------===//
@@ -763,7 +1338,8 @@ bool mlir::pto::isScalarPtrOrMemRef(Type type) {
 //  - Otherwise (tile_view/tile etc): accept (so old IR can still parse).
 //===----------------------------------------------------------------------===//
 
-static LogicalResult verifyMemrefToTensorLoad(Operation *op, Value src, Value res) {
+static LogicalResult verifyMemrefToTensorLoad(Operation *op, Value src,
+                                              Value res) {
   auto mr = dyn_cast<MemRefType>(src.getType());
   auto rt = dyn_cast<RankedTensorType>(res.getType());
   if (!mr)
@@ -772,8 +1348,9 @@ static LogicalResult verifyMemrefToTensorLoad(Operation *op, Value src, Value re
     return op->emitOpError("when src is memref, result must be ranked tensor");
 
   if (mr.getElementType() != rt.getElementType())
-    return op->emitOpError() << "memref/tensor element type mismatch: memref="
-                             << mr.getElementType() << " tensor=" << rt.getElementType();
+    return op->emitOpError()
+           << "memref/tensor element type mismatch: memref="
+           << mr.getElementType() << " tensor=" << rt.getElementType();
 
   if (mr.getRank() != rt.getRank())
     return op->emitOpError() << "rank mismatch: memref rank=" << mr.getRank()
@@ -781,23 +1358,28 @@ static LogicalResult verifyMemrefToTensorLoad(Operation *op, Value src, Value re
 
   if (mr.hasStaticShape()) {
     if (!rt.hasStaticShape())
-      return op->emitOpError("memref has static shape but result tensor is not static");
+      return op->emitOpError(
+          "memref has static shape but result tensor is not static");
     if (mr.getShape() != rt.getShape())
-      return op->emitOpError() << "shape mismatch: memref=" << mr << " tensor=" << rt;
+      return op->emitOpError()
+             << "shape mismatch: memref=" << mr << " tensor=" << rt;
   } else {
-    // For dynamic memref dims: if tensor dim is static, allow it; if it's dynamic too, also fine.
-    // We only reject when a memref static dim conflicts with tensor static dim.
+    // For dynamic memref dims: if tensor dim is static, allow it; if it's
+    // dynamic too, also fine. We only reject when a memref static dim conflicts
+    // with tensor static dim.
     for (int64_t i = 0; i < mr.getRank(); ++i) {
       int64_t md = mr.getDimSize(i);
       int64_t td = rt.getDimSize(i);
       if (md != ShapedType::kDynamic && td != ShapedType::kDynamic && md != td)
-        return op->emitOpError() << "dim mismatch at " << i << ": memref=" << md << " tensor=" << td;
+        return op->emitOpError() << "dim mismatch at " << i << ": memref=" << md
+                                 << " tensor=" << td;
     }
   }
   return success();
 }
 
-static LogicalResult verifyMemrefTensorStore(Operation *op, Value dst, Value src) {
+static LogicalResult verifyMemrefTensorStore(Operation *op, Value dst,
+                                             Value src) {
   auto mr = dyn_cast<MemRefType>(dst.getType());
   if (!mr)
     return success(); // non-memref case: old tile IR allowed
@@ -806,8 +1388,9 @@ static LogicalResult verifyMemrefTensorStore(Operation *op, Value dst, Value src
     return op->emitOpError("when dst is memref, src must be ranked tensor");
 
   if (mr.getElementType() != rt.getElementType())
-    return op->emitOpError() << "memref/tensor element type mismatch: memref="
-                             << mr.getElementType() << " tensor=" << rt.getElementType();
+    return op->emitOpError()
+           << "memref/tensor element type mismatch: memref="
+           << mr.getElementType() << " tensor=" << rt.getElementType();
 
   if (mr.getRank() != rt.getRank())
     return op->emitOpError() << "rank mismatch: memref rank=" << mr.getRank()
@@ -817,23 +1400,13 @@ static LogicalResult verifyMemrefTensorStore(Operation *op, Value dst, Value src
     int64_t md = mr.getDimSize(i);
     int64_t td = rt.getDimSize(i);
     if (md != ShapedType::kDynamic && td != ShapedType::kDynamic && md != td)
-      return op->emitOpError() << "dim mismatch at " << i << ": memref=" << md << " tensor=" << td;
+      return op->emitOpError() << "dim mismatch at " << i << ": memref=" << md
+                               << " tensor=" << td;
   }
   return success();
 }
 
-LogicalResult LoadOp::verify() {
-  Type srcType = getSrc().getType();
-  int64_t rank = getPTOTypeRank(srcType);
-
-  if (rank == -1) {
-    return emitOpError("source type ") << srcType << " does not support PTO type";
-  }
-
-  return success();
-}
-
- LogicalResult AllocTileOp::verify() {
+LogicalResult AllocTileOp::verify() {
   auto ty = getResult().getType(); // TileBufType
 
   // op 上有没有传 operands
@@ -867,38 +1440,89 @@ LogicalResult LoadOp::verify() {
   return success();
 }
 
-LogicalResult TLoadOp ::verify() {
-  Type srcType = getSrc().getType();
-  Type dstType = getDst().getType();
-  int64_t srcRank = getPTOTypeRank(srcType);
-  int64_t dstRank = getPTOTypeRank(dstType);
-  if (srcRank == -1 || dstRank == -1)
-    return emitOpError("source/destination type does not support PTO type");
-
-  // Keep stricter checks for the canonical partition_view -> tile_buf path.
-  auto srcPart = dyn_cast<pto::PartitionTensorViewType>(srcType);
-  auto dstTile = dyn_cast<pto::TileBufType>(dstType);
-  if (srcPart && dstTile) {
-    if (dstTile.getShape().size() != 2)
-      return emitOpError("dst tile_buf rank must be 2, got ")
-             << dstTile.getShape().size();
-    if (dstTile.getValidShape().size() != 2)
-      return emitOpError("dst tile_buf valid_shape rank must be 2, got ")
-             << dstTile.getValidShape().size();
-
-    // Only check element counts when both sides are statically known.
-    int64_t partElems = srcPart.getNumElements();
-    int64_t tileValidElems = mlir::ShapedType::kDynamic;
-    auto validShape = dstTile.getValidShape();
-    const bool anyDynamicValid =
-        llvm::any_of(validShape, [](int64_t v) { return v < 0; });
-    if (!anyDynamicValid) {
-      tileValidElems = 1;
-      for (int64_t dim : validShape)
-        tileValidElems *= dim;
+LogicalResult TLoadOp::verify() {
+  auto verifyCommon = [&]()
+      -> FailureOr<std::pair<pto::PartitionTensorViewType, pto::TileBufType>> {
+    auto srcPart = dyn_cast<pto::PartitionTensorViewType>(getSrc().getType());
+    auto dstTile = dyn_cast<pto::TileBufType>(getDst().getType());
+    if (!srcPart || !dstTile) {
+      emitOpError("expects src to be !pto.partition_tensor_view and dst to be "
+                  "!pto.tile_buf");
+      return failure();
     }
-  }
-  return success();
+    if (failed(verifyTileBufCommon(*this, dstTile, "dst")))
+      return failure();
+
+    auto srcShape = srcPart.getShape();
+    for (unsigned i = 0; i < srcShape.size(); ++i) {
+      if (srcShape[i] != ShapedType::kDynamic && srcShape[i] <= 0) {
+        emitOpError() << "expects src shape[" << i << "] to be positive";
+        return failure();
+      }
+    }
+    auto dstValid = dstTile.getValidShape();
+    for (unsigned i = 0; i < dstValid.size(); ++i) {
+      if (dstValid[i] != ShapedType::kDynamic && dstValid[i] <= 0) {
+        emitOpError() << "expects dst valid_shape[" << i << "] to be positive";
+        return failure();
+      }
+    }
+    return std::make_pair(srcPart, dstTile);
+  };
+
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    auto common = verifyCommon();
+    if (failed(common))
+      return failure();
+    auto [srcPart, dstTile] = *common;
+
+    Type srcElem = srcPart.getElementType();
+    Type dstElem = dstTile.getElementType();
+    if (!(dstElem.isInteger(8) || dstElem.isInteger(16) ||
+          dstElem.isInteger(32) || dstElem.isInteger(64) || dstElem.isF16() ||
+          dstElem.isBF16() || dstElem.isF32()))
+      return emitOpError("expects A2/A3 tload dst element type to be "
+                         "i8/u8/i16/u16/i32/u32/i64/u64/f16/bf16/f32");
+
+    auto dstSpace = getPTOMemorySpaceEnum(dstTile);
+    if (!dstSpace || (*dstSpace != pto::AddressSpace::VEC &&
+                      *dstSpace != pto::AddressSpace::MAT))
+      return emitOpError("expects A2/A3 tload dst to use loc=vec or loc=mat");
+
+    if (getElemByteSize(srcElem) != getElemByteSize(dstElem))
+      return emitOpError(
+          "expects src and dst element types to have the same bitwidth");
+    return success();
+  };
+
+  auto verifyA5 = [&]() -> LogicalResult {
+    auto common = verifyCommon();
+    if (failed(common))
+      return failure();
+    auto [srcPart, dstTile] = *common;
+
+    Type srcElem = srcPart.getElementType();
+    Type dstElem = dstTile.getElementType();
+    unsigned srcBytes = getElemByteSize(srcElem);
+    unsigned dstBytes = getElemByteSize(dstElem);
+    if (srcBytes != dstBytes)
+      return emitOpError(
+          "expects src and dst element types to have the same element size");
+    if (!(dstBytes == 1 || dstBytes == 2 || dstBytes == 4 || dstBytes == 8))
+      return emitOpError(
+          "expects A5 tload dst element size to be 1, 2, 4, or 8 bytes");
+
+    if (dstElem.isInteger(64)) {
+      auto pad = dstTile.getPadValueI32();
+      if (pad != static_cast<int32_t>(pto::PadValue::Null) &&
+          pad != static_cast<int32_t>(pto::PadValue::Zero))
+        return emitOpError(
+            "expects A5 i64/u64 tload dst pad to be null or zero");
+    }
+    return success();
+  };
+
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 
 LogicalResult mlir::pto::SetFFTsOp::verify() {
@@ -911,207 +1535,768 @@ LogicalResult mlir::pto::SetFFTsOp::verify() {
 
   return mlir::success();
 }
-LogicalResult mlir::pto::LoadOp::inferReturnTypes(
-    MLIRContext *context, std::optional<Location> location,
-    ValueRange operands, DictionaryAttr attributes,
-    OpaqueProperties properties, RegionRange regions,
-    SmallVectorImpl<Type> &inferredReturnTypes) {
-  (void)location;
-  (void)attributes;
-  (void)properties;
-  (void)regions;
-
-  if (operands.size() != 1)
-    return failure();
-
-  Type srcTy = operands[0].getType();
-
-  if (auto mr = dyn_cast<MemRefType>(srcTy)) {
-    SmallVector<int64_t, 4> shape(mr.getRank(), ShapedType::kDynamic);
-    for (int64_t i = 0; i < mr.getRank(); ++i)
-      shape[i] = mr.getDimSize(i);
-    inferredReturnTypes.push_back(
-        RankedTensorType::get(shape, mr.getElementType()));
-    return success();
-  }
-
-  if (auto tv = dyn_cast<mlir::pto::PartitionTensorViewType>(srcTy)) {
-    SmallVector<int64_t, 4> shape;
-    shape.append(tv.getShape().begin(), tv.getShape().end());
-    inferredReturnTypes.push_back(
-        mlir::pto::TileType::get(context, shape, tv.getElementType()));
-    return success();
-  }
-
-  return failure();
-}
-
-
-LogicalResult StoreOp::verify() {
-  if (getOperation()->getNumResults() != 0)
-    return emitOpError("expects 0 results");
-
-  if (failed(verifyMemrefTensorStore(getOperation(), getDst(), getSrc())))
-    return failure();
-
-
-  Type dstType = getDst().getType();
-  int64_t rank = getPTOTypeRank(dstType);
-
-  if (rank == -1) {
-    return emitOpError("destination type ") << dstType << " does not support PTO type";
-  }
-
-  return success();
-}
 
 LogicalResult TStoreOp::verify() {
-  Type srcType = getSrc().getType();
-  Type dstType = getDst().getType();
-  int64_t srcRank = getPTOTypeRank(srcType);
-  int64_t dstRank = getPTOTypeRank(dstType);
+  auto verifyCommon = [&]()
+      -> FailureOr<std::pair<pto::TileBufType, pto::PartitionTensorViewType>> {
+    auto srcTile = dyn_cast<pto::TileBufType>(getSrc().getType());
+    auto dstPart = dyn_cast<pto::PartitionTensorViewType>(getDst().getType());
+    if (!srcTile || !dstPart) {
+      emitOpError("expects src to be !pto.tile_buf and dst to be "
+                  "!pto.partition_tensor_view");
+      return failure();
+    }
+    if (failed(verifyTileBufCommon(*this, srcTile, "src")))
+      return failure();
+    for (auto [idx, dim] : llvm::enumerate(dstPart.getShape())) {
+      if (dim != ShapedType::kDynamic && dim <= 0) {
+        emitOpError() << "expects dst shape[" << idx << "] to be positive";
+        return failure();
+      }
+    }
+    auto srcValid = srcTile.getValidShape();
+    for (auto [idx, dim] : llvm::enumerate(srcValid)) {
+      if (dim != ShapedType::kDynamic && dim <= 0) {
+        emitOpError() << "expects src valid_shape[" << idx
+                      << "] to be positive";
+        return failure();
+      }
+    }
+    return std::make_pair(srcTile, dstPart);
+  };
 
-  if (srcRank == -1 || dstRank == -1) {
-    return emitOpError("source/destination type does not support PTO type");
-  }
+  auto isLoadStoreElemType = [&](Type ty) -> bool {
+    return ty.isInteger(8) || ty.isInteger(16) || ty.isInteger(32) ||
+           ty.isInteger(64) || ty.isF16() || ty.isBF16() || ty.isF32();
+  };
 
-  return success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    auto common = verifyCommon();
+    if (failed(common))
+      return failure();
+    auto [srcTile, dstPart] = *common;
+    auto srcSpace = getPTOMemorySpaceEnum(srcTile);
+    if (!srcSpace || (*srcSpace != pto::AddressSpace::VEC &&
+                      *srcSpace != pto::AddressSpace::MAT &&
+                      *srcSpace != pto::AddressSpace::ACC))
+      return emitOpError(
+          "expects A2/A3 tstore src to use loc=vec, loc=mat, or loc=acc");
+
+    Type srcElem = srcTile.getElementType();
+    Type dstElem = dstPart.getElementType();
+    if (*srcSpace == pto::AddressSpace::VEC ||
+        *srcSpace == pto::AddressSpace::MAT) {
+      if (!isLoadStoreElemType(srcElem))
+        return emitOpError("expects A2/A3 vec/mat tstore src element type to "
+                           "be i8/u8/i16/u16/i32/u32/i64/u64/f16/bf16/f32");
+      if (getElemByteSize(srcElem) != getElemByteSize(dstElem))
+        return emitOpError("expects A2/A3 vec/mat tstore src and dst element "
+                           "types to have the same bitwidth");
+      return success();
+    }
+
+    if (!(srcElem.isSignlessInteger(32) || srcElem.isF32()))
+      return emitOpError(
+          "expects A2/A3 acc tstore src element type to be i32 or f32");
+    if (!(dstElem.isSignlessInteger(32) || dstElem.isF32() || dstElem.isF16() ||
+          dstElem.isBF16()))
+      return emitOpError(
+          "expects A2/A3 acc tstore dst element type to be i32/f32/f16/bf16");
+
+    auto srcShape = srcTile.getShape();
+    if (srcShape[1] != ShapedType::kDynamic &&
+        (srcShape[1] < 1 || srcShape[1] > 4095))
+      return emitOpError(
+          "expects A2/A3 acc tstore src cols to be in [1, 4095]");
+    auto srcValid = srcTile.getValidShape();
+    if (srcValid[1] != ShapedType::kDynamic &&
+        (srcValid[1] < 1 || srcValid[1] > 4095))
+      return emitOpError(
+          "expects A2/A3 acc tstore src valid_shape[1] to be in [1, 4095]");
+    return success();
+  };
+
+  auto verifyA5 = [&]() -> LogicalResult {
+    auto common = verifyCommon();
+    if (failed(common))
+      return failure();
+    auto [srcTile, dstPart] = *common;
+    auto srcSpace = getPTOMemorySpaceEnum(srcTile);
+    if (!srcSpace || (*srcSpace != pto::AddressSpace::VEC &&
+                      *srcSpace != pto::AddressSpace::ACC))
+      return emitOpError("expects A5 tstore src to use loc=vec or loc=acc");
+
+    Type srcElem = srcTile.getElementType();
+    Type dstElem = dstPart.getElementType();
+    if (*srcSpace == pto::AddressSpace::VEC) {
+      if (!isLoadStoreElemType(srcElem))
+        return emitOpError("expects A5 vec tstore src element type to be "
+                           "i8/u8/i16/u16/i32/u32/i64/u64/f16/bf16/f32");
+      if (getElemByteSize(srcElem) != getElemByteSize(dstElem))
+        return emitOpError("expects A5 vec tstore src and dst element types to "
+                           "have the same bitwidth");
+      return success();
+    }
+
+    if (!(srcElem.isSignlessInteger(32) || srcElem.isF32()))
+      return emitOpError(
+          "expects A5 acc tstore src element type to be i32 or f32");
+    if (!(dstElem.isSignlessInteger(32) || dstElem.isF32() || dstElem.isF16() ||
+          dstElem.isBF16()))
+      return emitOpError(
+          "expects A5 acc tstore dst element type to be i32/f32/f16/bf16");
+    return success();
+  };
+
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 
 LogicalResult pto::TAbsOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type srcTy = getSrc().getType();
   Type dstTy = getDst().getType();
+  if (failed(verifyVecTileCommon(*this, srcTy, "src")) ||
+      failed(verifyVecTileCommon(*this, dstTy, "dst")))
+    return failure();
+  if (failed(
+          verifyTileBufSameShapeAndElem(*this, srcTy, dstTy, "src", "dst")) ||
+      failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+    return failure();
 
-  auto isPTOShapedLikeLocal = [&](Type ty) -> bool {
-    return ty.isa<MemRefType, RankedTensorType,
-                  pto::TileBufType, pto::PartitionTensorViewType>();
-  };
-  if (!isPTOShapedLikeLocal(srcTy) || !isPTOShapedLikeLocal(dstTy))
-    return emitOpError("expects src and dst to be memref/tensor/tile_buf/tile_view types");
-
-  auto getElemTyLocal = [&](Type ty) -> Type {
-    if (auto mr = ty.dyn_cast<MemRefType>()) return mr.getElementType();
-    if (auto tt = ty.dyn_cast<RankedTensorType>()) return tt.getElementType();
-    if (auto tb = ty.dyn_cast<pto::TileBufType>()) return tb.getElementType();
-    if (auto tv = ty.dyn_cast<pto::PartitionTensorViewType>()) return tv.getElementType();
-    return Type();
-  };
-  Type se = getElemTyLocal(srcTy);
-  Type de = getElemTyLocal(dstTy);
-  if (!se || !de)
-    return emitOpError("failed to get element type for src/dst");
-  if (se != de)
-    return emitOpError("src and dst element type must match");
-
-  auto getShapeVecLocal = [&](Type ty) -> SmallVector<int64_t, 4> {
-    if (auto mr = ty.dyn_cast<MemRefType>())
-      return SmallVector<int64_t, 4>(mr.getShape().begin(), mr.getShape().end());
-    if (auto tt = ty.dyn_cast<RankedTensorType>())
-      return SmallVector<int64_t, 4>(tt.getShape().begin(), tt.getShape().end());
-    if (auto tb = ty.dyn_cast<pto::TileBufType>())
-      return SmallVector<int64_t, 4>(tb.getShape().begin(), tb.getShape().end());
-    if (auto tv = ty.dyn_cast<pto::PartitionTensorViewType>())
-      return SmallVector<int64_t, 4>(tv.getShape().begin(), tv.getShape().end());
-    return {};
-  };
-  if (getShapeVecLocal(srcTy) != getShapeVecLocal(dstTy))
-    return emitOpError("src and dst shape must match");
-
-  bool ok = false;
-  if (auto it = se.dyn_cast<IntegerType>()) {
-    ok = (it.getWidth() == 32 || it.getWidth() == 16) && it.isSignless();
-  } else if (se.isF32() || se.isF16()) {
-    ok = true;
-  }
-  if (!ok)
-    return emitOpError("element type must be i32, i16, f16(half), or f32");
+  Type elemTy;
+  if (auto tb = dyn_cast<pto::TileBufType>(srcTy))
+    elemTy = tb.getElementType();
+  else if (auto mr = dyn_cast<MemRefType>(srcTy))
+    elemTy = mr.getElementType();
+  if (!(elemTy.isF16() || elemTy.isF32()))
+    return emitOpError() << "expects element type to be f16 or f32";
 
   return success();
 }
 // PTO.cpp
 
 static bool isPTOShapedLike(Type ty) {
-  return ty.isa<MemRefType, RankedTensorType,
-                pto::TileBufType, pto::PartitionTensorViewType>();
+  return ty.isa<MemRefType, RankedTensorType, pto::TileBufType,
+                pto::PartitionTensorViewType>();
+}
+
+static bool isTileLikeType(Type ty) {
+  return isa<pto::TileBufType, MemRefType>(ty);
 }
 
 static Type getElemTy(Type ty) {
-  if (auto mr = ty.dyn_cast<MemRefType>()) return mr.getElementType();
-  if (auto tt = ty.dyn_cast<RankedTensorType>()) return tt.getElementType();
-  if (auto tb = ty.dyn_cast<pto::TileBufType>()) return tb.getElementType();
-  if (auto tv = ty.dyn_cast<pto::PartitionTensorViewType>()) return tv.getElementType();
+  if (auto mr = ty.dyn_cast<MemRefType>())
+    return mr.getElementType();
+  if (auto tt = ty.dyn_cast<RankedTensorType>())
+    return tt.getElementType();
+  if (auto tb = ty.dyn_cast<pto::TileBufType>())
+    return tb.getElementType();
+  if (auto tv = ty.dyn_cast<pto::PartitionTensorViewType>())
+    return tv.getElementType();
   return Type();
 }
 
 static SmallVector<int64_t, 4> getShapeVec(Type ty) {
   SmallVector<int64_t, 4> s;
   if (auto mr = ty.dyn_cast<MemRefType>())
-    return SmallVector<int64_t,4>(mr.getShape().begin(), mr.getShape().end());
+    return SmallVector<int64_t, 4>(mr.getShape().begin(), mr.getShape().end());
   if (auto tt = ty.dyn_cast<RankedTensorType>())
-    return SmallVector<int64_t,4>(tt.getShape().begin(), tt.getShape().end());
+    return SmallVector<int64_t, 4>(tt.getShape().begin(), tt.getShape().end());
   if (auto tb = ty.dyn_cast<pto::TileBufType>())
-    return SmallVector<int64_t,4>(tb.getShape().begin(), tb.getShape().end());
+    return SmallVector<int64_t, 4>(tb.getShape().begin(), tb.getShape().end());
   if (auto tv = ty.dyn_cast<pto::PartitionTensorViewType>())
-    return SmallVector<int64_t,4>(tv.getShape().begin(), tv.getShape().end());
+    return SmallVector<int64_t, 4>(tv.getShape().begin(), tv.getShape().end());
   return {};
 }
 
-LogicalResult pto::TAddOp::verify() {
-  Type t0 = getSrc0().getType();
-  Type t1 = getSrc1().getType();
-  Type td = getDst().getType();
+static SmallVector<int64_t, 4> getValidShapeVec(Type ty) {
+  if (auto tb = dyn_cast<pto::TileBufType>(ty))
+    return SmallVector<int64_t, 4>(tb.getValidShape().begin(),
+                                   tb.getValidShape().end());
+  return getShapeVec(ty);
+}
 
-  // 1) 允许 memref/tensor/tile_buf/tile_view
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
+static int64_t getConstantIndexOrDynamic(Value value) {
+  if (!value)
+    return ShapedType::kDynamic;
+  if (auto cst = value.getDefiningOp<arith::ConstantIndexOp>())
+    return cst.value();
+  if (auto cst = value.getDefiningOp<arith::ConstantIntOp>())
+    return cst.value();
+  return ShapedType::kDynamic;
+}
 
-  // 2) element type 一致
-  Type e0 = getElemTy(t0), e1 = getElemTy(t1), ed = getElemTy(td);
-  if (!e0 || !e1 || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (e0 != e1 || e0 != ed)
-    return emitOpError("expects src0/src1/dst to have the same element type, but got ")
-           << e0 << ", " << e1 << ", " << ed;
+static SmallVector<int64_t, 4> getValidShapeVec(Value value) {
+  if (!value)
+    return {};
+  auto valid = getValidShapeVec(value.getType());
+  if (auto bind = value.getDefiningOp<pto::BindTileOp>()) {
+    if (valid.size() >= 1 && bind.getValidRow())
+      valid[0] = getConstantIndexOrDynamic(bind.getValidRow());
+    if (valid.size() >= 2 && bind.getValidCol())
+      valid[1] = getConstantIndexOrDynamic(bind.getValidCol());
+  }
+  return valid;
+}
 
-  // 3) shape 一致（如果你希望 tile_view/tile_buf 也严格一致）
-  auto s0 = getShapeVec(t0);
-  auto s1 = getShapeVec(t1);
-  auto sd = getShapeVec(td);
-  if (s0 != s1 || s0 != sd)
-    return emitOpError("expects src0/src1/dst to have the same shape");
+static std::optional<pto::AddressSpace> getPTOMemorySpaceEnum(Type ty) {
+  if (auto tb = dyn_cast<pto::TileBufType>(ty)) {
+    if (auto as = dyn_cast_or_null<pto::AddressSpaceAttr>(tb.getMemorySpace()))
+      return as.getAddressSpace();
+    return std::nullopt;
+  }
+  if (auto mr = dyn_cast<MemRefType>(ty)) {
+    if (auto as = dyn_cast_or_null<pto::AddressSpaceAttr>(mr.getMemorySpace()))
+      return as.getAddressSpace();
+    if (!mr.getMemorySpace())
+      return pto::AddressSpace::GM;
+  }
+  return std::nullopt;
+}
 
-  // 4) element type 必须是后端支持的算术类型（与已移除的 add_dps 兼容）
-  auto isOK = [&](Type t) -> bool {
-    if (auto it = t.dyn_cast<IntegerType>()) {
-      if (!it.isSignless() && !it.isUnsigned())
-        return false;
-      unsigned w = it.getWidth();
-      return (w == 32 || w == 16 || w == 8);
+static bool isRank2TileBuf(Type ty) {
+  auto tb = dyn_cast<pto::TileBufType>(ty);
+  return tb && tb.getRank() == 2 && tb.getValidShape().size() == 2;
+}
+
+static bool isSupportedVecElemType(Type ty, bool allowBf16, bool allowInt8) {
+  if (ty.isF16() || ty.isF32())
+    return true;
+  if (allowBf16 && ty.isBF16())
+    return true;
+  if (auto it = dyn_cast<IntegerType>(ty)) {
+    if (!it.isSignless() && !it.isUnsigned())
+      return false;
+    switch (it.getWidth()) {
+    case 32:
+    case 16:
+      return true;
+    case 8:
+      return allowInt8;
+    default:
+      return false;
     }
-    return t.isF32() || t.isF16() || t.isBF16();
-  };
-  if (!isOK(e0))
-    return emitOpError("element type must be one of: i32/u32, i16/u16, i8/u8, f16(half), bf16, f32");
+  }
+  return false;
+}
 
+static LogicalResult verifyTileBufCommon(Operation *op, Type ty,
+                                         StringRef name) {
+  auto tb = dyn_cast<pto::TileBufType>(ty);
+  if (tb) {
+    if (tb.getRank() != 2)
+      return op->emitOpError()
+             << "expects " << name << " to be a rank-2 tile_buf";
+  } else if (auto mr = dyn_cast<MemRefType>(ty)) {
+    if (mr.getRank() != 2)
+      return op->emitOpError()
+             << "expects " << name << " to be a rank-2 memref";
+  } else {
+    return op->emitOpError()
+           << "expects " << name << " to be a !pto.tile_buf or rank-2 memref";
+  }
+
+  auto validShape = getValidShapeVec(ty);
+  if (validShape.size() != 2)
+    return op->emitOpError()
+           << "expects " << name << " to have a rank-2 valid_shape";
+  auto shape = getShapeVec(ty);
+  for (unsigned i = 0; i < 2; ++i) {
+    if (shape[i] != ShapedType::kDynamic &&
+        validShape[i] != ShapedType::kDynamic && validShape[i] > shape[i])
+      return op->emitOpError()
+             << "expects " << name << " to satisfy valid_shape[" << i
+             << "] <= shape[" << i << "]";
+  }
   return success();
 }
 
+static LogicalResult verifyTileBufSameShapeAndElem(Operation *op, Type lhs,
+                                                   Type rhs, StringRef lhsName,
+                                                   StringRef rhsName) {
+  if (!isTileLikeType(lhs) || !isTileLikeType(rhs))
+    return op->emitOpError() << "expects " << lhsName << " and " << rhsName
+                             << " to be !pto.tile_buf or memref";
+  if (getElemTy(lhs) != getElemTy(rhs))
+    return op->emitOpError() << "expects " << lhsName << " and " << rhsName
+                             << " to have the same element type";
+  if (getShapeVec(lhs) != getShapeVec(rhs))
+    return op->emitOpError() << "expects " << lhsName << " and " << rhsName
+                             << " to have the same shape";
+  return success();
+}
+
+static LogicalResult verifyTileBufSameValidShape(Operation *op, Type lhs,
+                                                 Type rhs, StringRef lhsName,
+                                                 StringRef rhsName) {
+  if (!isTileLikeType(lhs) || !isTileLikeType(rhs))
+    return success();
+  auto lhsValid = getValidShapeVec(lhs);
+  auto rhsValid = getValidShapeVec(rhs);
+  for (size_t i = 0; i < lhsValid.size() && i < rhsValid.size(); ++i) {
+    if (lhsValid[i] != ShapedType::kDynamic &&
+        rhsValid[i] != ShapedType::kDynamic && lhsValid[i] != rhsValid[i])
+      return op->emitOpError() << "expects " << lhsName << " and " << rhsName
+                               << " to have the same valid_shape";
+  }
+  if (lhsValid.size() != rhsValid.size())
+    return op->emitOpError() << "expects " << lhsName << " and " << rhsName
+                             << " to have the same valid_shape";
+  return success();
+}
+
+static LogicalResult verifyPartialValidPattern(Operation *op, Type src0Ty,
+                                               Type src1Ty, Type dstTy) {
+  auto src0Valid = getValidShapeVec(src0Ty);
+  auto src1Valid = getValidShapeVec(src1Ty);
+  auto dstValid = getValidShapeVec(dstTy);
+  if (src0Valid.size() != 2 || src1Valid.size() != 2 || dstValid.size() != 2)
+    return op->emitOpError(
+        "expects src0, src1, and dst to have rank-2 valid_shape");
+
+  auto lessEqualKnown = [](int64_t lhs, int64_t rhs) {
+    return lhs == ShapedType::kDynamic || rhs == ShapedType::kDynamic ||
+           lhs <= rhs;
+  };
+  auto equalsKnown = [](ArrayRef<int64_t> lhs, ArrayRef<int64_t> rhs) {
+    for (auto [a, b] : llvm::zip(lhs, rhs)) {
+      if (a != ShapedType::kDynamic && b != ShapedType::kDynamic && a != b)
+        return false;
+    }
+    return true;
+  };
+
+  for (unsigned i = 0; i < 2; ++i) {
+    if (!lessEqualKnown(src0Valid[i], dstValid[i]) ||
+        !lessEqualKnown(src1Valid[i], dstValid[i]))
+      return op->emitOpError("expects src0/src1 valid_shape to be less than or "
+                             "equal to dst valid_shape");
+  }
+  if (!equalsKnown(src0Valid, dstValid) && !equalsKnown(src1Valid, dstValid))
+    return op->emitOpError("expects at least one of src0/src1 valid_shape to "
+                           "match dst valid_shape");
+  return success();
+}
+
+static bool hasKnownZeroValidRegion(Type ty) {
+  auto valid = getValidShapeVec(ty);
+  if (valid.size() != 2)
+    return false;
+  return valid[0] == 0 || valid[1] == 0;
+}
+
+static LogicalResult verifyScalarTileOp(Operation *op, Type srcTy, Type dstTy,
+                                        StringRef srcName, StringRef dstName,
+                                        bool requireValidRowsEqual,
+                                        bool requireValidColsEqual) {
+  if (failed(verifyTileBufCommon(op, srcTy, srcName)) ||
+      failed(verifyTileBufCommon(op, dstTy, dstName)))
+    return failure();
+  auto srcSpace = getPTOMemorySpaceEnum(srcTy);
+  auto dstSpace = getPTOMemorySpaceEnum(dstTy);
+  if (!srcSpace || *srcSpace != pto::AddressSpace::VEC)
+    return op->emitOpError()
+           << "expects " << srcName << " to be in the vec address space";
+  if (!dstSpace || *dstSpace != pto::AddressSpace::VEC)
+    return op->emitOpError()
+           << "expects " << dstName << " to be in the vec address space";
+  if (failed(verifyTileBufSameShapeAndElem(op, srcTy, dstTy, srcName, dstName)))
+    return failure();
+
+  auto srcValid = getValidShapeVec(srcTy);
+  auto dstValid = getValidShapeVec(dstTy);
+  if (srcValid.size() != 2 || dstValid.size() != 2)
+    return op->emitOpError() << "expects " << srcName << " and " << dstName
+                             << " to have rank-2 valid_shape";
+  if (requireValidRowsEqual && srcValid[0] != ShapedType::kDynamic &&
+      dstValid[0] != ShapedType::kDynamic && srcValid[0] != dstValid[0])
+    return op->emitOpError() << "expects " << srcName << " and " << dstName
+                             << " to have the same valid_shape[0]";
+  if (requireValidColsEqual && srcValid[1] != ShapedType::kDynamic &&
+      dstValid[1] != ShapedType::kDynamic && srcValid[1] != dstValid[1])
+    return op->emitOpError() << "expects " << srcName << " and " << dstName
+                             << " to have the same valid_shape[1]";
+  return success();
+}
+
+static bool hasCompatibleKnownExtent(int64_t lhs, int64_t rhs) {
+  return lhs == ShapedType::kDynamic || rhs == ShapedType::kDynamic ||
+         lhs == rhs;
+}
+
+static bool isKnownUnitExtent(int64_t value) {
+  return value == ShapedType::kDynamic || value == 1;
+}
+
+static LogicalResult verifyVecTileStorage(Operation *op, Type ty,
+                                          StringRef name) {
+  if (failed(verifyTileBufCommon(op, ty, name)))
+    return failure();
+  auto as = getPTOMemorySpaceEnum(ty);
+  if (!as || *as != pto::AddressSpace::VEC)
+    return op->emitOpError()
+           << "expects " << name << " to be in the vec address space";
+  return success();
+}
+
+static LogicalResult verifyVecTileCommonA2A3(Operation *op, Type ty,
+                                             StringRef name) {
+  if (failed(verifyTileBufCommon(op, ty, name)))
+    return failure();
+  auto tb = dyn_cast<pto::TileBufType>(ty);
+  auto as = getPTOMemorySpaceEnum(ty);
+  if (as && *as != pto::AddressSpace::VEC)
+    return op->emitOpError()
+           << "expects " << name << " to be in the vec address space";
+  if (tb &&
+      tb.getBLayoutValueI32() != static_cast<int32_t>(pto::BLayout::RowMajor))
+    return op->emitOpError()
+           << "expects " << name << " to use the row_major blayout";
+  return success();
+}
+
+static LogicalResult verifyVecTileCommonA5(Operation *op, Type ty,
+                                           StringRef name) {
+  return verifyVecTileCommonA2A3(op, ty, name);
+}
+
+static LogicalResult verifyVecTileCommon(Operation *op, Type ty,
+                                         StringRef name) {
+  switch (getVerifierTargetArch(op)) {
+  case VerifierTargetArch::A2A3:
+    return verifyVecTileCommonA2A3(op, ty, name);
+  case VerifierTargetArch::A5:
+    return verifyVecTileCommonA5(op, ty, name);
+  }
+}
+
+static LogicalResult verifyVecTileUnaryOp(Operation *op, Type srcTy, Type dstTy,
+                                          StringRef srcName, StringRef dstName,
+                                          bool allowBf16, bool allowInt8) {
+  if (failed(verifyVecTileCommon(op, srcTy, srcName)) ||
+      failed(verifyVecTileCommon(op, dstTy, dstName)))
+    return failure();
+  if (failed(verifyTileBufSameShapeAndElem(op, srcTy, dstTy, srcName, dstName)))
+    return failure();
+  if (!isSupportedVecElemType(getElemTy(srcTy), allowBf16, allowInt8))
+    return op->emitOpError()
+           << "expects vec tile element types to be supported";
+  return success();
+}
+
+static LogicalResult verifyVecTileBinaryOp(Operation *op, Type src0Ty,
+                                           Type src1Ty, Type dstTy,
+                                           bool allowBf16, bool allowInt8) {
+  if (failed(verifyVecTileCommon(op, src0Ty, "src0")) ||
+      failed(verifyVecTileCommon(op, src1Ty, "src1")) ||
+      failed(verifyVecTileCommon(op, dstTy, "dst")))
+    return failure();
+  if (failed(
+          verifyTileBufSameShapeAndElem(op, src0Ty, src1Ty, "src0", "src1")) ||
+      failed(verifyTileBufSameShapeAndElem(op, src0Ty, dstTy, "src0", "dst")))
+    return failure();
+  if (!isSupportedVecElemType(getElemTy(src0Ty), allowBf16, allowInt8))
+    return op->emitOpError()
+           << "expects vec tile element types to be supported";
+  return success();
+}
+
+static LogicalResult verifyAccTileCommonA2A3(Operation *op, Type ty,
+                                             StringRef name) {
+  if (failed(verifyTileBufCommon(op, ty, name)))
+    return failure();
+  auto as = getPTOMemorySpaceEnum(ty);
+  if (!as || *as != pto::AddressSpace::ACC)
+    return op->emitOpError()
+           << "expects " << name << " to be in the acc address space";
+  return success();
+}
+
+static LogicalResult verifyAccTileCommonA5(Operation *op, Type ty,
+                                           StringRef name) {
+  return verifyAccTileCommonA2A3(op, ty, name);
+}
+
+static LogicalResult verifyAccTileCommon(Operation *op, Type ty,
+                                         StringRef name) {
+  switch (getVerifierTargetArch(op)) {
+  case VerifierTargetArch::A2A3:
+    return verifyAccTileCommonA2A3(op, ty, name);
+  case VerifierTargetArch::A5:
+    return verifyAccTileCommonA5(op, ty, name);
+  }
+}
+
+static LogicalResult verifyMatTileOperandsA2A3(Operation *op, Type lhsTy,
+                                               Type rhsTy, Type dstTy) {
+  if (failed(verifyTileBufCommon(op, lhsTy, "lhs")) ||
+      failed(verifyTileBufCommon(op, rhsTy, "rhs")) ||
+      failed(verifyAccTileCommon(op, dstTy, "dst")))
+    return failure();
+  auto lhsSpace = getPTOMemorySpaceEnum(lhsTy);
+  auto rhsSpace = getPTOMemorySpaceEnum(rhsTy);
+  auto dstSpace = getPTOMemorySpaceEnum(dstTy);
+  if (!lhsSpace || !rhsSpace || !dstSpace)
+    return op->emitOpError(
+        "expects lhs, rhs, and dst to have explicit address spaces");
+  if (*lhsSpace != pto::AddressSpace::LEFT ||
+      *rhsSpace != pto::AddressSpace::RIGHT ||
+      *dstSpace != pto::AddressSpace::ACC)
+    return op->emitOpError("expects lhs, rhs, and dst to use the left, right, "
+                           "and acc address spaces");
+  auto lhsShape = getShapeVec(lhsTy);
+  auto rhsShape = getShapeVec(rhsTy);
+  auto dstShape = getShapeVec(dstTy);
+  if ((lhsShape[0] != dstShape[0] || rhsShape[1] != dstShape[1] ||
+       lhsShape[1] != rhsShape[0]))
+    return op->emitOpError(
+        "expects static matmul tile shapes lhs[M,K], rhs[K,N], and dst[M,N]");
+  auto lhsValid = getValidShapeVec(lhsTy);
+  auto rhsValid = getValidShapeVec(rhsTy);
+  if (lhsValid.size() == 2 && rhsValid.size() == 2) {
+    int64_t m = lhsValid[0];
+    int64_t k = lhsValid[1];
+    int64_t n = rhsValid[1];
+    if ((m != ShapedType::kDynamic && (m < 1 || m > 4095)) ||
+        (k != ShapedType::kDynamic && (k < 1 || k > 4095)) ||
+        (n != ShapedType::kDynamic && (n < 1 || n > 4095)))
+      return op->emitOpError(
+          "expects m, k, and n valid sizes to be in [1, 4095]");
+  }
+  return success();
+}
+
+static LogicalResult verifyMatTileOperandsA5(Operation *op, Type lhsTy,
+                                             Type rhsTy, Type dstTy) {
+  if (failed(verifyMatTileOperandsA2A3(op, lhsTy, rhsTy, dstTy)))
+    return failure();
+
+  auto lhsTb = mlir::dyn_cast<pto::TileBufType>(lhsTy);
+  auto rhsTb = mlir::dyn_cast<pto::TileBufType>(rhsTy);
+  auto dstTb = mlir::dyn_cast<pto::TileBufType>(dstTy);
+  if (!lhsTb || !rhsTb || !dstTb)
+    return success();
+
+  if (lhsTb.getBLayoutValueI32() !=
+      static_cast<int32_t>(pto::BLayout::ColMajor))
+    return op->emitOpError("expects lhs to use the col_major blayout on A5");
+  if (rhsTb.getBLayoutValueI32() !=
+      static_cast<int32_t>(pto::BLayout::RowMajor))
+    return op->emitOpError("expects rhs to use the row_major blayout on A5");
+  if (dstTb.getBLayoutValueI32() !=
+      static_cast<int32_t>(pto::BLayout::ColMajor))
+    return op->emitOpError("expects dst to use the col_major blayout on A5");
+
+  if (lhsTb.getSLayoutValueI32() !=
+      static_cast<int32_t>(pto::SLayout::RowMajor))
+    return op->emitOpError("expects lhs to use the row_major slayout on A5");
+  if (rhsTb.getSLayoutValueI32() !=
+      static_cast<int32_t>(pto::SLayout::ColMajor))
+    return op->emitOpError("expects rhs to use the col_major slayout on A5");
+  if (dstTb.getSLayoutValueI32() !=
+      static_cast<int32_t>(pto::SLayout::RowMajor))
+    return op->emitOpError("expects dst to use the row_major slayout on A5");
+  return success();
+}
+
+static LogicalResult verifyMatTileOperands(Operation *op, Type lhsTy,
+                                           Type rhsTy, Type dstTy) {
+  switch (getVerifierTargetArch(op)) {
+  case VerifierTargetArch::A2A3:
+    return verifyMatTileOperandsA2A3(op, lhsTy, rhsTy, dstTy);
+  case VerifierTargetArch::A5:
+    return verifyMatTileOperandsA5(op, lhsTy, rhsTy, dstTy);
+  }
+}
+
+static LogicalResult verifyGemvTileOperandsA2A3(Operation *op, Type lhsTy,
+                                                Type rhsTy, Type dstTy) {
+  if (failed(verifyTileBufCommon(op, lhsTy, "lhs")) ||
+      failed(verifyTileBufCommon(op, rhsTy, "rhs")) ||
+      failed(verifyAccTileCommon(op, dstTy, "dst")))
+    return failure();
+
+  auto lhsSpace = getPTOMemorySpaceEnum(lhsTy);
+  auto rhsSpace = getPTOMemorySpaceEnum(rhsTy);
+  if (!lhsSpace || !rhsSpace)
+    return op->emitOpError(
+        "expects lhs and rhs to have explicit address spaces");
+  if (*lhsSpace != pto::AddressSpace::LEFT ||
+      *rhsSpace != pto::AddressSpace::RIGHT)
+    return op->emitOpError(
+        "expects lhs and rhs to use the left and right address spaces");
+
+  auto lhsValid = getValidShapeVec(lhsTy);
+  auto rhsValid = getValidShapeVec(rhsTy);
+  auto dstValid = getValidShapeVec(dstTy);
+  if (lhsValid[0] != ShapedType::kDynamic && lhsValid[0] != 1)
+    return op->emitOpError("expects lhs valid_shape[0] to be 1 for tgemv");
+  if (isa<pto::TileBufType>(dstTy) && dstValid[0] != ShapedType::kDynamic &&
+      dstValid[0] != 1)
+    return op->emitOpError("expects dst valid_shape[0] to be 1 for tgemv");
+  if (lhsValid[1] != ShapedType::kDynamic &&
+      rhsValid[0] != ShapedType::kDynamic && lhsValid[1] != rhsValid[0])
+    return op->emitOpError()
+           << "expects lhs valid_shape[1] to equal rhs valid_shape[0], but got "
+           << lhsValid[1] << " vs " << rhsValid[0];
+  if (rhsValid[1] != ShapedType::kDynamic &&
+      dstValid[1] != ShapedType::kDynamic && rhsValid[1] != dstValid[1])
+    return op->emitOpError()
+           << "expects rhs valid_shape[1] to equal dst valid_shape[1], but got "
+           << rhsValid[1] << " vs " << dstValid[1];
+  return success();
+}
+
+static LogicalResult verifyGemvTileOperandsA5(Operation *op, Type lhsTy,
+                                              Type rhsTy, Type dstTy) {
+  if (failed(verifyGemvTileOperandsA2A3(op, lhsTy, rhsTy, dstTy)))
+    return failure();
+  return verifyMatTileOperandsA5(op, lhsTy, rhsTy, dstTy);
+}
+
+static LogicalResult verifyGemvTileOperands(Operation *op, Type lhsTy,
+                                            Type rhsTy, Type dstTy) {
+  switch (getVerifierTargetArch(op)) {
+  case VerifierTargetArch::A2A3:
+    return verifyGemvTileOperandsA2A3(op, lhsTy, rhsTy, dstTy);
+  case VerifierTargetArch::A5:
+    return verifyGemvTileOperandsA5(op, lhsTy, rhsTy, dstTy);
+  }
+}
+
+static LogicalResult verifyMatBiasTileA2A3(Operation *op, Type biasTy,
+                                           Type dstTy, bool requireFloatBias) {
+  if (failed(verifyTileBufCommon(op, biasTy, "bias")))
+    return failure();
+  auto biasSpace = getPTOMemorySpaceEnum(biasTy);
+  if (!biasSpace || *biasSpace != pto::AddressSpace::BIAS)
+    return op->emitOpError("expects bias to be in the bias address space");
+  auto biasShape = getShapeVec(biasTy);
+  if (biasShape[0] != ShapedType::kDynamic && biasShape[0] != 1)
+    return op->emitOpError("expects bias to have 1 row");
+  if (requireFloatBias) {
+    if (!getElemTy(biasTy).isF32())
+      return op->emitOpError("expects bias to have element type f32");
+  } else if (getElemTy(biasTy) != getElemTy(dstTy)) {
+    return op->emitOpError(
+        "expects bias and dst to have the same element type");
+  }
+  return success();
+}
+
+static LogicalResult verifyMatBiasTileA5(Operation *op, Type biasTy, Type dstTy,
+                                         bool requireFloatBias) {
+  if (failed(verifyMatBiasTileA2A3(op, biasTy, dstTy, requireFloatBias)))
+    return failure();
+  if (auto biasTb = dyn_cast<pto::TileBufType>(biasTy)) {
+    if (biasTb.getBLayoutValueI32() !=
+        static_cast<int32_t>(pto::BLayout::RowMajor))
+      return op->emitOpError("expects bias to use the row_major blayout on A5");
+  }
+  return success();
+}
+
+static LogicalResult verifyMatBiasTile(Operation *op, Type biasTy, Type dstTy,
+                                       bool requireFloatBias) {
+  switch (getVerifierTargetArch(op)) {
+  case VerifierTargetArch::A2A3:
+    return verifyMatBiasTileA2A3(op, biasTy, dstTy, requireFloatBias);
+  case VerifierTargetArch::A5:
+    return verifyMatBiasTileA5(op, biasTy, dstTy, requireFloatBias);
+  }
+}
+
+static LogicalResult verifyMatmulTypeTriple(Operation *op, Type lhsElemTy,
+                                            Type rhsElemTy, Type dstElemTy) {
+  bool isA5 = getVerifierTargetArch(op) == VerifierTargetArch::A5;
+  auto isInt8 = [](Type ty) { return ty.isInteger(8); };
+  if (dstElemTy.isInteger(32) && isInt8(lhsElemTy) && isInt8(rhsElemTy))
+    return success();
+
+  auto isSupportedFpInput = [](Type ty) {
+    return ty.isF16() || ty.isBF16() || ty.isF32();
+  };
+  if (dstElemTy.isF32() && lhsElemTy == rhsElemTy &&
+      isSupportedFpInput(lhsElemTy))
+    return success();
+
+  if (isA5 && dstElemTy.isF32() && lhsElemTy == rhsElemTy) {
+    if (auto ft = mlir::dyn_cast<FloatType>(lhsElemTy)) {
+      unsigned width = ft.getWidth();
+      if (width == 8 || width == 16 || width == 32)
+        return success();
+    }
+  }
+
+  return op->emitOpError()
+         << "expects (dst, lhs, rhs) element types to match one of "
+            "(i32, i8, i8), (f32, f16, f16), (f32, bf16, bf16), (f32, f32, f32)"
+         << (isA5 ? ", or an A5-supported fp8 pair" : "");
+}
+
+LogicalResult pto::TAddOp::verify() {
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, t0, "src0")) ||
+        failed(verifyTileBufCommon(*this, t1, "src1")) ||
+        failed(verifyTileBufCommon(*this, td, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, t0, t1, "src0", "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, t0, td, "src0", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, t0, t1, "src0", "src1")) ||
+        failed(verifyTileBufSameValidShape(*this, t0, td, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(t0) || !isRowMajorTileBuf(t1) ||
+        !isRowMajorTileBuf(td))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    Type elem = getElemTy(t0);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A2/A3 tadd element type to be i32/i16/f16/f32");
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, t0, "src0")) ||
+        failed(verifyTileBufCommon(*this, t1, "src1")) ||
+        failed(verifyTileBufCommon(*this, td, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, t0, t1, "src0", "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, t0, td, "src0", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, t0, t1, "src0", "src1")) ||
+        failed(verifyTileBufSameValidShape(*this, t0, td, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(t0) || !isRowMajorTileBuf(t1) ||
+        !isRowMajorTileBuf(td))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    Type elem = getElemTy(getSrc0().getType());
+    if (elem.isInteger(32) || elem.isInteger(16) || elem.isInteger(8) ||
+        elem.isF16() || elem.isBF16() || elem.isF32())
+      return success();
+    return emitOpError("expects A5 tadd element type to be "
+                       "i32/u32/i16/u16/i8/u8/f16/bf16/f32");
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
+}
+
 LogicalResult pto::TAddCOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type t0 = getSrc0().getType();
   Type t1 = getSrc1().getType();
   Type t2 = getSrc2().getType();
   Type td = getDst().getType();
 
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) ||
-      !isPTOShapedLike(t2) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/src2/dst to be memref/tensor/tile_buf/tile_view types");
-
-  Type e0 = getElemTy(t0), e1 = getElemTy(t1), e2 = getElemTy(t2), ed = getElemTy(td);
-  if (!e0 || !e1 || !e2 || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (e0 != e1 || e0 != e2 || e0 != ed)
-    return emitOpError("expects src0/src1/src2/dst to have the same element type, but got ")
-           << e0 << ", " << e1 << ", " << e2 << ", " << ed;
+  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(t2) ||
+      !isPTOShapedLike(td))
+    return emitOpError(
+        "expects src0/src1/src2/dst to be memref/tile_buf types");
 
   auto s0 = getShapeVec(t0);
   auto s1 = getShapeVec(t1);
@@ -1119,150 +2304,279 @@ LogicalResult pto::TAddCOp::verify() {
   auto sd = getShapeVec(td);
   if (s0 != s1 || s0 != s2 || s0 != sd)
     return emitOpError("expects src0/src1/src2/dst to have the same shape");
-
-  auto isOK = [&](Type t) -> bool {
-    if (auto it = t.dyn_cast<IntegerType>()) {
-      unsigned w = it.getWidth();
-      return (w == 32 || w == 16 || w == 8);
-    }
-    return t.isF32() || t.isF16() || t.isBF16();
-  };
-
-  if (!isOK(e0))
-    return emitOpError("element type must be one of: i32/u32, i16/u16, i8/u8, f16, bf16, f32");
-
   return success();
 }
 LogicalResult pto::TAddSOp::verify() {
-  Type ts = getSrc().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(ts) || !isPTOShapedLike(td))
-    return emitOpError("expects src/dst to be PTO shaped-like types");
-
-  Type elem = getElemTy(ts);
-  Type dstElem = getElemTy(td);
-  if (!elem || !dstElem)
-    return emitOpError("failed to get element type for src/dst");
-  if (elem != dstElem)
-    return emitOpError("src and dst element type must match");
-
-  if (getShapeVec(ts) != getShapeVec(td))
-    return emitOpError("src and dst shape must match");
-
-  Type scalarTy = getScalar().getType();
-  if (scalarTy != elem)
-    return emitOpError("scalar type must equal src/dst element type");
-
-  auto isOK = [&](Type t) -> bool {
-    if (auto it = t.dyn_cast<IntegerType>()) {
-      unsigned w = it.getWidth();
-      return (w == 32 || w == 16 || w == 8);
-    }
-    return t.isF32() || t.isF16() || t.isBF16();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type ts = getSrc().getType();
+    Type td = getDst().getType();
+    if (failed(verifyScalarTileOp(*this, ts, td, "src", "dst",
+                                  /*requireValidRowsEqual=*/true,
+                                  /*requireValidColsEqual=*/true)))
+      return failure();
+    Type elem = getElemTy(ts);
+    Type scalarTy = getScalar().getType();
+    if (!scalarTy.isa<IntegerType, FloatType>())
+      return emitOpError("scalar must be a scalar type (integer/float)");
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A2/A3 tadds element type to be i32/i16/f16/f32");
+    return success();
   };
-
-  if (!isOK(elem))
-    return emitOpError("element type must be one of: i32/u32, i16/u16, i8/u8, f16, bf16, f32");
-
-  return success();
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type ts = getSrc().getType();
+    Type td = getDst().getType();
+    if (failed(verifyScalarTileOp(*this, ts, td, "src", "dst",
+                                  /*requireValidRowsEqual=*/false,
+                                  /*requireValidColsEqual=*/true)))
+      return failure();
+    Type elem = getElemTy(ts);
+    Type scalarTy = getScalar().getType();
+    if (!scalarTy.isa<IntegerType, FloatType>())
+      return emitOpError("scalar must be a scalar type (integer/float)");
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isInteger(8) ||
+          elem.isF16() || elem.isBF16() || elem.isF32()))
+      return emitOpError("expects A5 tadds element type to be "
+                         "i32/u32/i16/u16/i8/u8/f16/bf16/f32");
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 LogicalResult pto::TAddSCOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type ts0 = getSrc0().getType();
   Type ts1 = getSrc1().getType();
   Type td = getDst().getType();
   if (!isPTOShapedLike(ts0) || !isPTOShapedLike(ts1) || !isPTOShapedLike(td))
     return emitOpError("expects src0/src1/dst to be PTO shaped-like types");
 
-  Type e0 = getElemTy(ts0);
-  Type e1 = getElemTy(ts1);
-  Type ed = getElemTy(td);
-  if (!e0 || !e1 || !ed)
-    return emitOpError("failed to get element type for src0/src1/dst");
-  if (e0 != e1 || e0 != ed)
-    return emitOpError("src0/src1/dst element type must match");
-
   auto s0 = getShapeVec(ts0);
   auto s1 = getShapeVec(ts1);
   auto sd = getShapeVec(td);
   if (s0 != s1 || s0 != sd)
     return emitOpError("expects src0/src1/dst to have the same shape");
-
-  Type scalarTy = getScalar().getType();
-  if (scalarTy != e0)
-    return emitOpError("scalar type must equal src0/src1/dst element type");
-
-  auto isOK = [&](Type t) -> bool {
-    if (auto it = t.dyn_cast<IntegerType>()) {
-      unsigned w = it.getWidth();
-      return (w == 32 || w == 16 || w == 8);
-    }
-    return t.isF32() || t.isF16() || t.isBF16();
-  };
-
-  if (!isOK(e0))
-    return emitOpError("element type must be one of: i32/u32, i16/u16, i8/u8, f16, bf16, f32");
-
   return success();
 }
 
 LogicalResult pto::TAndOp::verify() {
-  Type t0 = getSrc0().getType();
-  Type t1 = getSrc1().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
+  auto verifyCommon = [&]() -> FailureOr<Type> {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, t0, "src0")) ||
+        failed(verifyTileBufCommon(*this, t1, "src1")) ||
+        failed(verifyTileBufCommon(*this, td, "dst")))
+      return failure();
 
-  Type e0 = getElemTy(t0);
-  Type e1 = getElemTy(t1);
-  Type ed = getElemTy(td);
-  if (!e0 || !e1 || !ed)
-    return emitOpError("failed to get element type for operands");
+    Type e0 = getElemTy(t0);
+    Type e1 = getElemTy(t1);
+    Type ed = getElemTy(td);
+    if (!e0 || !e1 || !ed) {
+      emitOpError("failed to get element type for operands");
+      return failure();
+    }
+    if (e0 != e1 || e0 != ed) {
+      emitOpError("expects src0, src1, and dst to have the same element type");
+      return failure();
+    }
+    if (!isRowMajorTileBuf(t0) || !isRowMajorTileBuf(t1) ||
+        !isRowMajorTileBuf(td)) {
+      emitOpError("expects src0, src1, and dst to use row-major layout");
+      return failure();
+    }
+    if (failed(verifyTileBufSameValidShape(*this, t0, td, "src0", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, t1, td, "src1", "dst")))
+      return failure();
+    return e0;
+  };
 
-  if (!e0.isIntOrIndex() || !e1.isIntOrIndex() || !ed.isIntOrIndex())
-    return emitOpError("expects integral element types (int/index) for TAND");
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it || (it.getWidth() != 8 && it.getWidth() != 16))
+      return emitOpError("expects A2/A3 tand src0, src1, and dst element type "
+                         "to be i8/u8/i16/u16");
+    return success();
+  };
 
-  if (e0 != e1 || e0 != ed)
-    return emitOpError("src0/src1/dst element types must match");
+  auto verifyA5 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it ||
+        (it.getWidth() != 8 && it.getWidth() != 16 && it.getWidth() != 32))
+      return emitOpError("expects A5 tand src0, src1, and dst element type to "
+                         "be i8/u8/i16/u16/i32/u32");
+    return success();
+  };
 
-  auto s0 = getShapeVec(t0);
-  auto s1 = getShapeVec(t1);
-  auto sd = getShapeVec(td);
-  if (s0 != s1 || s0 != sd)
-    return emitOpError("expects src0/src1/dst to have the same shape");
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
+}
 
-  return success();
+mlir::LogicalResult mlir::pto::TConcatOp::verify() {
+  auto verifyCommon = [&]() -> FailureOr<Type> {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, t0, "src0")) ||
+        failed(verifyTileBufCommon(*this, t1, "src1")) ||
+        failed(verifyTileBufCommon(*this, td, "dst")))
+      return failure();
+
+    Type e0 = getElemTy(t0);
+    Type e1 = getElemTy(t1);
+    Type ed = getElemTy(td);
+    if (!e0 || !e1 || !ed) {
+      emitOpError("failed to get element type for operands");
+      return failure();
+    }
+    if (e0 != e1 || e0 != ed) {
+      emitOpError("expects src0, src1, and dst to have the same element type");
+      return failure();
+    }
+
+    auto v0 = getValidShapeVec(getSrc0());
+    auto v1 = getValidShapeVec(getSrc1());
+    auto vd = getValidShapeVec(getDst());
+    if (v0.size() != 2 || v1.size() != 2 || vd.size() != 2)
+      return emitOpError(
+          "expects src0, src1, and dst to have rank-2 valid_shape");
+
+    // validRow must match dst (when known).
+    if (v0[0] != ShapedType::kDynamic && vd[0] != ShapedType::kDynamic &&
+        v0[0] != vd[0])
+      return emitOpError("expects src0 valid row to match dst valid row");
+    if (v1[0] != ShapedType::kDynamic && vd[0] != ShapedType::kDynamic &&
+        v1[0] != vd[0])
+      return emitOpError("expects src1 valid row to match dst valid row");
+
+    // Total valid columns must fit within dst static cols (when known).
+    auto sd = getShapeVec(td);
+    if (sd.size() == 2 && sd[1] != ShapedType::kDynamic &&
+        v0[1] != ShapedType::kDynamic && v1[1] != ShapedType::kDynamic) {
+      if (v0[1] + v1[1] > sd[1])
+        return emitOpError(
+            "expects src0.valid_col + src1.valid_col <= dst.cols");
+    }
+
+    return e0;
+  };
+
+  auto verifyElemType = [&](Type elem) -> LogicalResult {
+    if (elem.isF16() || elem.isF32() || elem.isBF16())
+      return success();
+    auto it = mlir::dyn_cast<IntegerType>(elem);
+    if (!it || !it.isSignless() ||
+        (it.getWidth() != 8 && it.getWidth() != 16 && it.getWidth() != 32))
+      return emitOpError(
+          "expects element type to be i8, i16, i32, f16, f32, or bf16");
+    return success();
+  };
+
+  auto verifyLocVec = [&](Type ty, StringRef name) -> LogicalResult {
+    auto as = getPTOMemorySpaceEnum(ty);
+    if (!as || *as != pto::AddressSpace::VEC)
+      return emitOpError() << "expects " << name << " to use loc=vec";
+    return success();
+  };
+
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    if (failed(verifyLocVec(getSrc0().getType(), "src0")) ||
+        failed(verifyLocVec(getSrc1().getType(), "src1")) ||
+        failed(verifyLocVec(getDst().getType(), "dst")))
+      return failure();
+    return verifyElemType(*elemOr);
+  };
+
+  auto verifyA5 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    if (failed(verifyLocVec(getSrc0().getType(), "src0")) ||
+        failed(verifyLocVec(getSrc1().getType(), "src1")) ||
+        failed(verifyLocVec(getDst().getType(), "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(getSrc0().getType()) ||
+        !isRowMajorTileBuf(getSrc1().getType()) ||
+        !isRowMajorTileBuf(getDst().getType()))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    return verifyElemType(*elemOr);
+  };
+
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 
 LogicalResult pto::TAndSOp::verify() {
-  Type ts = getSrc().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(ts) || !isPTOShapedLike(td))
-    return emitOpError("expects src/dst to be PTO shaped-like types");
+  auto verifyCommon = [&]() -> FailureOr<Type> {
+    if (getSrc() == getDst()) {
+      emitOpError("expects src and dst to use different storage");
+      return failure();
+    }
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
 
-  Type es = getElemTy(ts);
-  Type ed = getElemTy(td);
-  if (!es || !ed)
-    return emitOpError("failed to get element type for src/dst");
-  if (!es.isIntOrIndex() || !ed.isIntOrIndex())
-    return emitOpError("expects integral element types for TANDS");
+    Type srcElem = getElemTy(srcTy);
+    Type dstElem = getElemTy(dstTy);
+    if (!srcElem || !dstElem) {
+      emitOpError("failed to get element type for src/dst");
+      return failure();
+    }
+    if (srcElem != dstElem) {
+      emitOpError("expects src and dst to have the same element type");
+      return failure();
+    }
+    if (!isRowMajorTileBuf(srcTy) || !isRowMajorTileBuf(dstTy)) {
+      emitOpError("expects src and dst to use row-major layout");
+      return failure();
+    }
+    if (failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+      return failure();
+    return srcElem;
+  };
 
-  if (es != ed)
-    return emitOpError("src and dst element types must match");
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it || (it.getWidth() != 8 && it.getWidth() != 16))
+      return emitOpError("expects A2/A3 tands src, scalar, and dst element "
+                         "type to be i8/u8/i16/u16");
+    return success();
+  };
 
-  if (getShapeVec(ts) != getShapeVec(td))
-    return emitOpError("src and dst shape must match");
+  auto verifyA5 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it ||
+        (it.getWidth() != 8 && it.getWidth() != 16 && it.getWidth() != 32))
+      return emitOpError("expects A5 tands src, scalar, and dst element type "
+                         "to be i8/u8/i16/u16/i32/u32");
+    return success();
+  };
 
-  Type scalarTy = getScalar().getType();
-  if (scalarTy != es)
-    return emitOpError("scalar type must match tile element type");
-
-  return success();
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 
 LogicalResult pto::TCIOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(dstTy))
-    return emitOpError("expects dst to be memref/tensor/tile_buf/tile_view");
+  if (failed(verifyTileBufCommon(*this, dstTy, "dst")))
+    return failure();
 
   auto elemTy = getElemTy(dstTy).dyn_cast<IntegerType>();
   if (!elemTy)
@@ -1270,95 +2584,301 @@ LogicalResult pto::TCIOp::verify() {
 
   unsigned bw = elemTy.getWidth();
   if (bw != 16 && bw != 32)
-    return emitOpError("expects dst element type to be i16 or i32");
+    return emitOpError("expects dst element type to be i16/u16/i32/u32");
 
   auto sTy = getS().getType().dyn_cast<IntegerType>();
   if (!sTy)
     return emitOpError("expects S to be integer");
 
-  if (sTy.getWidth() != bw)
-    return emitOpError("expects S type to match dst element bitwidth");
+  if (sTy != elemTy)
+    return emitOpError(
+        "expects S and dst element type to be exactly the same type");
+  auto shape = getShapeVec(dstTy);
+  if (shape.size() != 2)
+    return emitOpError("expects dst to be rank-2");
+  if (shape[1] != ShapedType::kDynamic && shape[1] == 1)
+    return emitOpError("expects dst cols to be different from 1");
 
   return success();
 }
 LogicalResult pto::TCmpOp::verify() {
-  Type t0 = getSrc0().getType();
-  Type t1 = getSrc1().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/dst to be PTO shaped-like types");
-  Type e0 = getElemTy(t0);
-  Type e1 = getElemTy(t1);
-  Type ed = getElemTy(td);
-  if (!e0 || !e1 || !ed)
-    return emitOpError("failed to get element type for src0/src1/dst");
-  if (e0 != e1)
-    return emitOpError("src0/src1 element types must match");
-  if (!ed.isIntOrIndex())
-    return emitOpError("dst element type must be integer/index mask type");
-  if (getShapeVec(t0) != getShapeVec(t1) || getShapeVec(t0) != getShapeVec(td))
-    return emitOpError("expects src0/src1/dst to have same shape");
-  return success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (failed(verifyVecTileStorage(*this, t0, "src0")) ||
+        failed(verifyVecTileStorage(*this, t1, "src1")) ||
+        failed(verifyVecTileStorage(*this, td, "dst")))
+      return failure();
+
+    Type e0 = getElemTy(t0);
+    Type e1 = getElemTy(t1);
+    Type ed = getElemTy(td);
+    if (!e0 || !e1 || !ed)
+      return emitOpError("failed to get element type for src0/src1/dst");
+    if (e0 != e1)
+      return emitOpError("expects src0 and src1 to have the same element type");
+    if (!(e0.isInteger(32) || e0.isF16() || e0.isF32()))
+      return emitOpError(
+          "expects A2/A3 tcmp input element type to be i32/f16/f32");
+    if (auto it = dyn_cast<IntegerType>(ed)) {
+      if (it.getWidth() != 8)
+        return emitOpError("expects dst element type to be i8/u8");
+    } else {
+      return emitOpError("expects dst element type to be i8/u8");
+    }
+
+    if (getShapeVec(t0) != getShapeVec(t1) ||
+        getShapeVec(t0) != getShapeVec(td))
+      return emitOpError("expects src0, src1, and dst to have the same shape");
+    if (failed(verifyTileBufSameValidShape(*this, t0, td, "src0", "dst")))
+      return failure();
+    return success();
+  };
+
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, t0, "src0")) ||
+        failed(verifyTileBufCommon(*this, t1, "src1")) ||
+        failed(verifyTileBufCommon(*this, td, "dst")))
+      return failure();
+
+    Type e0 = getElemTy(t0);
+    Type e1 = getElemTy(t1);
+    Type ed = getElemTy(td);
+    if (!e0 || !e1 || !ed)
+      return emitOpError("failed to get element type for src0/src1/dst");
+    if (e0 != e1)
+      return emitOpError("expects src0 and src1 to have the same element type");
+    bool inputOk = e0.isF16() || e0.isF32() || e0.isBF16() || e0.isInteger(8) ||
+                   e0.isInteger(16) || e0.isInteger(32);
+    if (!inputOk)
+      return emitOpError("expects A5 tcmp input element type to be "
+                         "i8/u8/i16/u16/i32/u32/f16/bf16/f32");
+    if (auto it = dyn_cast<IntegerType>(ed)) {
+      if (it.getWidth() != 8)
+        return emitOpError("expects dst element type to be i8/u8");
+    } else {
+      return emitOpError("expects dst element type to be i8/u8");
+    }
+
+    if (getShapeVec(t0) != getShapeVec(t1) ||
+        getShapeVec(t0) != getShapeVec(td))
+      return emitOpError("expects src0, src1, and dst to have the same shape");
+    return success();
+  };
+
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 
 // ---- TCMPS verify ----
 LogicalResult pto::TCmpSOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError("expects src/dst to be PTO shaped-like types");
-  Type elemTy = getElemTy(srcTy);
-  Type dstElemTy = getElemTy(dstTy);
-  if (!elemTy || !dstElemTy)
-    return emitOpError("failed to get element type for src/dst");
-  if (!dstElemTy.isIntOrIndex())
-    return emitOpError("expects dst element type to be integer/index mask type");
-  Type scalarTy = getScalar().getType();
-  if (scalarTy != elemTy)
-    return emitOpError("expects scalar type to match src element type");
-  if (getShapeVec(srcTy) != getShapeVec(dstTy))
-    return emitOpError("expects src/dst to have same shape");
-  return success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyVecTileStorage(*this, srcTy, "src")) ||
+        failed(verifyVecTileStorage(*this, dstTy, "dst")))
+      return failure();
+
+    Type elemTy = getElemTy(srcTy);
+    if (!(elemTy.isInteger(16) || elemTy.isInteger(32) || elemTy.isF16() ||
+          elemTy.isF32()))
+      return emitOpError("expects A2/A3 tcmps input element type to be "
+                         "i16/u16/i32/u32/f16/f32");
+
+    auto scalarTy = getScalar().getType();
+    if (!(scalarTy.isIntOrIndexOrFloat()))
+      return emitOpError("expects scalar to be integer, index, or float");
+
+    auto srcValid = getValidShapeVec(srcTy);
+    auto dstValid = getValidShapeVec(dstTy);
+    if (srcValid.size() != 2 || dstValid.size() != 2)
+      return emitOpError("expects src and dst to have rank-2 valid_shape");
+    if (srcValid[0] != ShapedType::kDynamic &&
+        dstValid[0] != ShapedType::kDynamic && srcValid[0] != dstValid[0])
+      return emitOpError("expects src and dst to have the same valid_shape[0]");
+    return success();
+  };
+
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyVecTileStorage(*this, srcTy, "src")) ||
+        failed(verifyVecTileStorage(*this, dstTy, "dst")))
+      return failure();
+
+    Type elemTy = getElemTy(srcTy);
+    if (!(elemTy.isInteger(8) || elemTy.isInteger(16) || elemTy.isInteger(32) ||
+          elemTy.isF16() || elemTy.isF32()))
+      return emitOpError("expects A5 tcmps input element type to be "
+                         "i8/u8/i16/u16/i32/u32/f16/f32");
+
+    auto scalarTy = getScalar().getType();
+    if (!(scalarTy.isIntOrIndexOrFloat()))
+      return emitOpError("expects scalar to be integer, index, or float");
+
+    auto srcValid = getValidShapeVec(srcTy);
+    auto dstValid = getValidShapeVec(dstTy);
+    if (srcValid.size() != 2 || dstValid.size() != 2)
+      return emitOpError("expects src and dst to have rank-2 valid_shape");
+    if (srcValid[0] != ShapedType::kDynamic &&
+        dstValid[0] != ShapedType::kDynamic && srcValid[0] != dstValid[0])
+      return emitOpError("expects src and dst to have the same valid_shape[0]");
+    return success();
+  };
+
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 LogicalResult pto::TColExpandOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type srcTy = getSrc().getType();
   Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError("expects src/dst to be PTO shaped-like types");
+  if (failed(verifyNDStyleVecTile(*this, srcTy, "src")) ||
+      failed(verifyNDStyleVecTile(*this, dstTy, "dst")))
+    return failure();
   if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError("expects dst/src element types to match");
-  if (getShapeVec(srcTy) != getShapeVec(dstTy))
-    return emitOpError("expects src/dst to have same shape");
+    return emitOpError("expects src and dst to have the same element type");
+  if (!isSupportedVecElemType(getElemTy(srcTy), /*allowBf16=*/true,
+                              /*allowInt8=*/true))
+    return emitOpError("expects tcolexpand element type to be supported");
+  auto srcValid = getValidShapeVec(getSrc());
+  auto dstValid = getValidShapeVec(getDst());
+  if (srcValid.size() != 2 || dstValid.size() != 2)
+    return emitOpError("expects src and dst to have rank-2 valid_shape");
+  if (srcValid[1] != ShapedType::kDynamic &&
+      dstValid[1] != ShapedType::kDynamic && srcValid[1] != dstValid[1])
+    return emitOpError("expects src and dst to have the same valid_shape[1]");
   return success();
+}
+static LogicalResult verifyTColExpandBinaryLikeOp(Operation *op, Type t0,
+                                                  Type t1, Type td) {
+  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
+    return op->emitOpError("expects src0/src1/dst to be PTO shaped-like types");
+
+  Type e0 = getElemTy(t0);
+  Type e1 = getElemTy(t1);
+  Type ed = getElemTy(td);
+  if (!e0 || !e1 || !ed)
+    return op->emitOpError("failed to get element type for src0/src1/dst");
+
+  auto isSupportedFloat = [](Type elemTy) {
+    auto ft = elemTy.dyn_cast<FloatType>();
+    return ft && (ft.isF16() || ft.isF32());
+  };
+  if (!isSupportedFloat(e0) || !isSupportedFloat(e1) || !isSupportedFloat(ed))
+    return op->emitOpError(
+        "expects src0/src1/dst element type to be f16 or f32");
+
+  if (getShapeVec(t0) != getShapeVec(td))
+    return op->emitOpError("expects src0/dst to have same shape");
+
+  if (auto src1TileTy = dyn_cast<TileBufType>(t1)) {
+    if (src1TileTy.getBLayoutValueI32() != 0)
+      return op->emitOpError("expects src1 to use row-major layout");
+  }
+  if (auto dstTileTy = dyn_cast<TileBufType>(td)) {
+    if (dstTileTy.getBLayoutValueI32() != 0)
+      return op->emitOpError("expects dst to use row-major layout");
+  }
+
+  return success();
+}
+LogicalResult pto::TColExpandMulOp::verify() {
+  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
+                                      getSrc1().getType(), getDst().getType());
+}
+LogicalResult pto::TColExpandMaxOp::verify() {
+  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
+                                      getSrc1().getType(), getDst().getType());
+}
+LogicalResult pto::TColExpandMinOp::verify() {
+  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
+                                      getSrc1().getType(), getDst().getType());
 }
 LogicalResult pto::TColMaxOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError("expects src/dst to be PTO shaped-like types");
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError("expects src/dst element types to match");
-  if (getShapeVec(srcTy) != getShapeVec(dstTy))
-    return emitOpError("expects src/dst to have same shape");
-  return success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyNDStyleVecTile(*this, srcTy, "src")) ||
+        failed(verifyNDStyleVecTile(*this, dstTy, "dst")))
+      return failure();
+    if (getElemTy(srcTy) != getElemTy(dstTy))
+      return emitOpError("expects src and dst to have the same element type");
+    Type elem = getElemTy(srcTy);
+    if (!(elem.isF16() || elem.isF32() || elem.isInteger(16) ||
+          elem.isInteger(32)))
+      return emitOpError(
+          "expects A2/A3 tcolmax element type to be f16/f32/i16/i32");
+    if (failed(verifyColReductionValidRegion(*this, srcTy, dstTy,
+                                             /*requireNonZeroSrc=*/false)))
+      return failure();
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyNDStyleVecTile(*this, srcTy, "src")) ||
+        failed(verifyNDStyleVecTile(*this, dstTy, "dst")))
+      return failure();
+    if (getElemTy(srcTy) != getElemTy(dstTy))
+      return emitOpError("expects src and dst to have the same element type");
+    Type elem = getElemTy(srcTy);
+    if (!(elem.isF16() || elem.isF32() || elem.isBF16() || elem.isInteger(8) ||
+          elem.isInteger(16) || elem.isInteger(32)))
+      return emitOpError("expects A5 tcolmax element type to be "
+                         "i8/u8/i16/u16/i32/u32/f16/bf16/f32");
+    if (failed(verifyColReductionValidRegion(*this, srcTy, dstTy,
+                                             /*requireNonZeroSrc=*/true)))
+      return failure();
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 LogicalResult pto::TColMinOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError("expects src/dst to be PTO shaped-like types");
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError("expects src/dst element types to match");
-  if (getShapeVec(srcTy) != getShapeVec(dstTy))
-    return emitOpError("expects src/dst to have same shape");
-  return success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyNDStyleVecTile(*this, srcTy, "src")) ||
+        failed(verifyNDStyleVecTile(*this, dstTy, "dst")))
+      return failure();
+    if (getElemTy(srcTy) != getElemTy(dstTy))
+      return emitOpError("expects src and dst to have the same element type");
+    Type elem = getElemTy(srcTy);
+    if (!(elem.isF16() || elem.isF32() || elem.isInteger(16) ||
+          elem.isInteger(32)))
+      return emitOpError(
+          "expects A2/A3 tcolmin element type to be f16/f32/i16/i32");
+    if (failed(verifyColReductionValidRegion(*this, srcTy, dstTy,
+                                             /*requireNonZeroSrc=*/false)))
+      return failure();
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyNDStyleVecTile(*this, srcTy, "src")) ||
+        failed(verifyNDStyleVecTile(*this, dstTy, "dst")))
+      return failure();
+    if (getElemTy(srcTy) != getElemTy(dstTy))
+      return emitOpError("expects src and dst to have the same element type");
+    Type elem = getElemTy(srcTy);
+    if (!(elem.isF16() || elem.isF32() || elem.isBF16() || elem.isInteger(8) ||
+          elem.isInteger(16) || elem.isInteger(32)))
+      return emitOpError("expects A5 tcolmin element type to be "
+                         "i8/u8/i16/u16/i32/u32/f16/bf16/f32");
+    if (failed(verifyColReductionValidRegion(*this, srcTy, dstTy,
+                                             /*requireNonZeroSrc=*/true)))
+      return failure();
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 
-//===----------------------------------------------------------------------===//
-// TColSumOp custom assembly format
-//===----------------------------------------------------------------------===//
-
-ParseResult mlir::pto::TColSumOp::parse(OpAsmParser &parser, OperationState &result) {
+ParseResult mlir::pto::TColSumOp::parse(OpAsmParser &parser,
+                                        OperationState &result) {
   OpAsmParser::UnresolvedOperand src;
   OpAsmParser::UnresolvedOperand tmp;
   OpAsmParser::UnresolvedOperand dst;
@@ -1366,7 +2886,8 @@ ParseResult mlir::pto::TColSumOp::parse(OpAsmParser &parser, OperationState &res
   bool hasTmp = false;
 
   // Parse: ins(%src : type) or ins(%src, %tmp {isBinary = ...}: type, type)
-  if (parser.parseKeyword("ins") || parser.parseLParen() || parser.parseOperand(src))
+  if (parser.parseKeyword("ins") || parser.parseLParen() ||
+      parser.parseOperand(src))
     return failure();
 
   // Check for optional tmp operand (format 2)
@@ -1381,7 +2902,8 @@ ParseResult mlir::pto::TColSumOp::parse(OpAsmParser &parser, OperationState &res
       return failure();
 
     // Parse types: : type, type
-    if (parser.parseColonType(srcTy) || parser.parseComma() || parser.parseType(tmpTy))
+    if (parser.parseColonType(srcTy) || parser.parseComma() ||
+        parser.parseType(tmpTy))
       return failure();
   } else {
     // Format 1: ins(%src : type)
@@ -1447,193 +2969,447 @@ void mlir::pto::TColSumOp::print(OpAsmPrinter &p) {
 }
 
 LogicalResult pto::TColSumOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError("expects src/dst to be PTO shaped-like types");
-
-  // Verify tmp and isBinary consistency: they must appear together or not at all
-  bool hasTmp = (bool)getTmp();
-  bool hasIsBinary = (bool)getIsBinaryAttr();
-  
-  if (hasTmp != hasIsBinary) {
-    if (hasTmp)
-      return emitOpError("tmp operand requires isBinary attribute");
-    else
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyNDStyleVecTile(*this, srcTy, "src")) ||
+        failed(verifyNDStyleVecTile(*this, dstTy, "dst")))
+      return failure();
+    bool hasTmp = (bool)getTmp();
+    bool hasIsBinary = (bool)getIsBinaryAttr();
+    if (hasTmp != hasIsBinary) {
+      if (hasTmp)
+        return emitOpError("tmp operand requires isBinary attribute");
       return emitOpError("isBinary attribute requires tmp operand");
-  }
-
-  // If tmp is present, verify its type
-  if (getTmp()) {
-    Type tmpTy = getTmp().getType();
-    if (!isPTOShapedLike(tmpTy))
-      return emitOpError("expects tmp to be PTO shaped-like type");
-    if (getElemTy(srcTy) != getElemTy(dstTy) || getElemTy(srcTy) != getElemTy(tmpTy))
-      return emitOpError("expects src/tmp/dst element types to match");
-    auto srcShape = getShapeVec(srcTy);
-    auto tmpShape = getShapeVec(tmpTy);
-    if (srcShape.size() != tmpShape.size())
-      return emitOpError("expects src/tmp to have same rank");
-    if (srcShape.size() >= 2) {
-      int64_t srcC = srcShape[1];
-      int64_t tmpC = tmpShape[1];
-      if (srcC != ShapedType::kDynamic && tmpC != ShapedType::kDynamic && srcC != tmpC)
-        return emitOpError("expects src/tmp to have same number of columns (dim1)");
     }
-  }
-
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError("expects src/dst element types to match");
-  auto srcShape = getShapeVec(srcTy);
-  auto dstShape = getShapeVec(dstTy);
-  if (srcShape.size() != dstShape.size())
-    return emitOpError("expects dst to have same rank as src");
-  if (srcShape.size() >= 2) {
-    int64_t srcC = srcShape[1];
-    int64_t dstC = dstShape[1];
-    if (srcC != ShapedType::kDynamic && dstC != ShapedType::kDynamic && srcC != dstC)
-      return emitOpError("expects src/dst to have same number of columns (dim1)");
-  }
-  if (!dstShape.empty()) {
-    int64_t dstR = dstShape[0];
-    if (dstR != ShapedType::kDynamic && dstR != 1)
-      return emitOpError("expects dst dim0 to be 1 (column-reduction result)");
-  }
-
-  return success();
+    if (getTmp()) {
+      Type tmpTy = getTmp().getType();
+      if (failed(verifyNDStyleVecTile(*this, tmpTy, "tmp")))
+        return failure();
+      if (getElemTy(srcTy) != getElemTy(dstTy) ||
+          getElemTy(srcTy) != getElemTy(tmpTy))
+        return emitOpError("expects src/tmp/dst element types to match");
+    }
+    if (getElemTy(srcTy) != getElemTy(dstTy))
+      return emitOpError("expects src/dst element types to match");
+    if (failed(verifyColReductionValidRegion(*this, srcTy, dstTy,
+                                             /*requireNonZeroSrc=*/false)))
+      return failure();
+    Type elem = getElemTy(srcTy);
+    if (!(elem.isF16() || elem.isF32() || elem.isInteger(16) ||
+          elem.isInteger(32)))
+      return emitOpError(
+          "expects A2/A3 tcolsum element type to be f16/f32/i16/i32");
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyNDStyleVecTile(*this, srcTy, "src")) ||
+        failed(verifyNDStyleVecTile(*this, dstTy, "dst")))
+      return failure();
+    bool hasTmp = (bool)getTmp();
+    bool hasIsBinary = (bool)getIsBinaryAttr();
+    if (hasTmp != hasIsBinary) {
+      if (hasTmp)
+        return emitOpError("tmp operand requires isBinary attribute");
+      return emitOpError("isBinary attribute requires tmp operand");
+    }
+    if (getTmp()) {
+      Type tmpTy = getTmp().getType();
+      if (failed(verifyNDStyleVecTile(*this, tmpTy, "tmp")))
+        return failure();
+      if (getElemTy(srcTy) != getElemTy(dstTy) ||
+          getElemTy(srcTy) != getElemTy(tmpTy))
+        return emitOpError("expects src/tmp/dst element types to match");
+    }
+    if (getElemTy(srcTy) != getElemTy(dstTy))
+      return emitOpError("expects src/dst element types to match");
+    if (failed(verifyColReductionValidRegion(*this, srcTy, dstTy,
+                                             /*requireNonZeroSrc=*/true)))
+      return failure();
+    Type elem = getElemTy(srcTy);
+    if (!(elem.isF16() || elem.isF32() || elem.isBF16() || elem.isInteger(8) ||
+          elem.isInteger(16) || elem.isInteger(32)))
+      return emitOpError("expects A5 tcolsum element type to be "
+                         "i8/u8/i16/u16/i32/u32/f16/bf16/f32");
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO_TCvtOp_DPS verification
-//===----------------------------------------------------------------------===//
 
 llvm::LogicalResult mlir::pto::TCvtOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type srcTy = getSrc().getType();
   Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError("expects src/dst to be PTO shaped-like types");
+  if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+      failed(verifyTileBufCommon(*this, dstTy, "dst")))
+    return failure();
   if (getShapeVec(srcTy) != getShapeVec(dstTy))
-    return emitOpError("src/dst shape mismatch");
+    return emitOpError("expects src and dst to have compatible shapes");
+  if (failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+    return failure();
 
   return mlir::success();
 }
 
 LogicalResult mlir::pto::TDivOp::verify() {
-  Type src0Ty = getSrc0().getType();
-  Type src1Ty = getSrc1().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) || !isPTOShapedLike(dstTy))
-    return emitOpError("expects src0/src1/dst to be PTO shaped-like types");
-  auto elem0 = getElemTy(src0Ty);
-  auto elem1 = getElemTy(src1Ty);
-  auto elemd = getElemTy(dstTy);
-  if (elem0 != elem1 || elem0 != elemd)
-    return emitOpError("src0/src1/dst element type must match");
-
-  if (!elem0.isF16() && !elem0.isF32())
-    return emitOpError("only supports f16/f32 element type");
-  if (getShapeVec(src0Ty) != getShapeVec(src1Ty) || getShapeVec(src0Ty) != getShapeVec(dstTy))
-    return emitOpError("src0/dst shape mismatch");
-
-  return success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, src0Ty, src1Ty, "src0",
+                                             "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0",
+                                             "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, src0Ty, src1Ty, "src0",
+                                           "src1")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    auto elem0 = getElemTy(src0Ty);
+    if (!(elem0.isF16() || elem0.isF32()))
+      return emitOpError("expects A2/A3 tdiv element type to be f16 or f32");
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, src0Ty, src1Ty, "src0",
+                                             "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0",
+                                             "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, src0Ty, src1Ty, "src0",
+                                           "src1")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    auto elem0 = getElemTy(src0Ty);
+    if (!(elem0.isF16() || elem0.isF32() || elem0.isInteger(16) ||
+          elem0.isInteger(32)))
+      return emitOpError(
+          "expects A5 tdiv element type to be i32/u32/i16/u16/f16/f32");
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// TDivSOp_DPS verifier
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TDivSOp::verify() {
-  auto srcType = getSrc().getType();
-  auto scalarType = getScalar().getType();
-  auto dstType = getDst().getType();
-  
-  // Determine which operand is the tile_buf (could be src or scalar depending on parse order)
-  Type tileTy = nullptr;
-  Type scalarTy = nullptr;
-  
-  if (isPTOShapedLike(srcType) && !isPTOShapedLike(scalarType)) {
-    tileTy = srcType;
-    scalarTy = scalarType;
-  } else if (!isPTOShapedLike(srcType) && isPTOShapedLike(scalarType)) {
-    tileTy = scalarType;
-    scalarTy = srcType;
-  } else {
-    return emitOpError("expects exactly one PTO shaped-like operand and one scalar operand");
-  }
-  
-  // Check scalar type is valid (integer, float, or index)
-  if (!scalarTy.isIntOrIndexOrFloat())
-    return emitOpError("scalar operand must be integer, float, or index type");
-  
-  if (!isPTOShapedLike(dstType))
-    return emitOpError("expects PTO shaped-like type for dst");
-  if (getShapeVec(tileTy) != getShapeVec(dstType))
-    return emitOpError("expects same shape for tile and dst");
+  auto verifyForArch = [&](bool allowInt8) -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type maybeScalarTy = getScalar().getType();
+    Type dstTy = getDst().getType();
 
-  // element type must match
-  Type elemTy = getElemTy(tileTy);
-  if (getElemTy(dstType) != elemTy)
-    return emitOpError("expects tile/dst element type to match");
+    Type tileTy = nullptr;
+    Type scalarTy = nullptr;
+    StringRef tileName = "src";
+    if (isPTOShapedLike(srcTy) && isa<IntegerType, FloatType>(maybeScalarTy)) {
+      tileTy = srcTy;
+      scalarTy = maybeScalarTy;
+    } else if (isa<IntegerType, FloatType>(srcTy) &&
+               isPTOShapedLike(maybeScalarTy)) {
+      tileTy = maybeScalarTy;
+      scalarTy = srcTy;
+      tileName = "scalar";
+    } else {
+      return emitOpError(
+          "expects exactly one PTO shaped-like operand and one scalar operand");
+    }
 
-  // scalar type must match element type
+    if (failed(verifyScalarTileOp(*this, tileTy, dstTy, tileName, "dst",
+                                  /*requireValidRowsEqual=*/true,
+                                  /*requireValidColsEqual=*/true)))
+      return failure();
 
-  if (scalarTy != elemTy)
-    return emitOpError("expects scalar type to match tilebuf element type");
+    Type elemTy = getElemTy(tileTy);
+    bool validElem = elemTy.isInteger(32) || elemTy.isInteger(16) ||
+                     elemTy.isF16() || elemTy.isF32();
+    if (allowInt8)
+      validElem = validElem || elemTy.isInteger(8);
+    if (!validElem) {
+      if (allowInt8)
+        return emitOpError("expects A5 tdivs element type to be "
+                           "i32/u32/i16/u16/i8/u8/f16/f32");
+      return emitOpError(
+          "expects A2/A3 tdivs element type to be i32/i16/f16/f32");
+    }
 
-  return mlir::success();
+    if (scalarTy != elemTy)
+      return emitOpError("expects scalar type to match tile element type");
+
+    if (auto orderAttr =
+            (*this)->getAttrOfType<StringAttr>("pto.tdivs.order")) {
+      if (orderAttr.getValue() != "tile_scalar" &&
+          orderAttr.getValue() != "scalar_tile") {
+        return emitOpError(
+            "invalid pto.tdivs.order, expected tile_scalar or scalar_tile");
+      }
+    }
+
+    return success();
+  };
+  auto verifyA2A3 = [&]() -> LogicalResult { return verifyForArch(false); };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyForArch(true); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// TExpOp_DPS verifier
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TExpOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError("expects PTO shaped-like types for src/dst");
-  if (getShapeVec(srcTy) != getShapeVec(dstTy))
-    return emitOpError("expects same shape for src and dst");
-
-  Type srcElem = getElemTy(srcTy);
-  Type dstElem = getElemTy(dstTy);
-  if (srcElem != dstElem)
-    return emitOpError("expects src/dst element type to match");
-
-  // spec: float or half
-  if (!srcElem.isF16() && !srcElem.isF32())
-    return emitOpError("expects element type to be f16 or f32");
-
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyVecTileUnaryOp(*this, srcTy, dstTy, "src", "dst",
+                                    /*allowBf16=*/false, /*allowInt8=*/false)))
+      return failure();
+    if (failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+      return failure();
+    Type srcElem = getElemTy(srcTy);
+    if (!srcElem.isF16() && !srcElem.isF32())
+      return emitOpError("expects element type to be f16 or f32");
+    return mlir::success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyA2A3(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// TExpandsOp_DPS verifier
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TExpandsOp::verify() {
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(dstTy))
-    return emitOpError("expects dst to be PTO shaped-like type");
-
-  Type dstElem = getElemTy(dstTy);
-  Type scalarTy = getScalar().getType();
-
-  if (scalarTy != dstElem)
-    return emitOpError("expects scalar type == dst element type");
-
-  if (dstElem.isF16() || dstElem.isF32())
-    return mlir::success();
-
-  if (auto it = mlir::dyn_cast<mlir::IntegerType>(dstElem)) {
-    unsigned w = it.getWidth();
-    if (w == 8 || w == 16 || w == 32)
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    auto dstSpace = getPTOMemorySpaceEnum(dstTy);
+    if (!dstSpace || (*dstSpace != pto::AddressSpace::VEC &&
+                      *dstSpace != pto::AddressSpace::MAT))
+      return emitOpError("expects dst to be in the vec or mat address space");
+    Type dstElem = getElemTy(dstTy);
+    Type scalarTy = getScalar().getType();
+    if (scalarTy != dstElem)
+      return emitOpError("expects scalar type == dst element type");
+    if (*dstSpace == pto::AddressSpace::VEC && !isRowMajorTileBuf(dstTy))
+      return emitOpError("expects vec dst to use row-major layout on A2/A3");
+    if (dstElem.isF16() || dstElem.isF32())
       return mlir::success();
-  }
-
-  return emitOpError("unsupported dst element type for texpands (expect f16/f32 or i8/i16/i32/u8/u16/u32)");
+    if (auto it = mlir::dyn_cast<mlir::IntegerType>(dstElem)) {
+      unsigned w = it.getWidth();
+      if (w == 16 || w == 32)
+        return mlir::success();
+    }
+    return emitOpError(
+        "expects A2/A3 texpands dst element type to be i16/i32/f16/f32");
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    auto dstSpace = getPTOMemorySpaceEnum(dstTy);
+    if (!dstSpace || (*dstSpace != pto::AddressSpace::VEC &&
+                      *dstSpace != pto::AddressSpace::MAT))
+      return emitOpError("expects dst to be in the vec or mat address space");
+    Type dstElem = getElemTy(dstTy);
+    Type scalarTy = getScalar().getType();
+    if (scalarTy != dstElem)
+      return emitOpError("expects scalar type == dst element type");
+    if (dstElem.isF16() || dstElem.isF32())
+      return mlir::success();
+    if (auto it = mlir::dyn_cast<mlir::IntegerType>(dstElem)) {
+      unsigned w = it.getWidth();
+      if (w == 8 || w == 16 || w == 32)
+        return mlir::success();
+    }
+    return emitOpError("expects A5 texpands dst element type to be "
+                       "i8/u8/i16/u16/i32/u32/f16/f32");
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// TExtractOp_DPS verifier
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TExtractOp::verify() {
+  auto getConstIndex = [&](Value v) -> std::optional<int64_t> {
+    auto cst = v.getDefiningOp<mlir::arith::ConstantOp>();
+    if (!cst)
+      return std::nullopt;
+    if (auto attr = mlir::dyn_cast<mlir::IntegerAttr>(cst.getValue()))
+      return attr.getInt();
+    return std::nullopt;
+  };
+  auto verifyIndexOperands = [&]() -> LogicalResult {
+    if (!getIndexRow().getType().isIndex() ||
+        !getIndexCol().getType().isIndex())
+      return emitOpError("expects indexRow and indexCol to be index type");
+    auto row = getConstIndex(getIndexRow());
+    auto col = getConstIndex(getIndexCol());
+    if (row && *row < 0)
+      return emitOpError("expects indexRow to be non-negative");
+    if (col && *col < 0)
+      return emitOpError("expects indexCol to be non-negative");
+    return success();
+  };
+  auto verifyStaticBounds = [&](Type srcTy, Type dstTy) -> LogicalResult {
+    auto row = getConstIndex(getIndexRow());
+    auto col = getConstIndex(getIndexCol());
+    auto srcShape = getShapeVec(srcTy);
+    auto dstShape = getShapeVec(dstTy);
+    if (srcShape.size() != 2 || dstShape.size() != 2)
+      return emitOpError("expects src and dst to be rank-2 tile_buf");
+    if (row && srcShape[0] != ShapedType::kDynamic &&
+        dstShape[0] != ShapedType::kDynamic && *row + dstShape[0] > srcShape[0])
+      return emitOpError("expects indexRow + dst.rows <= src.rows");
+    if (col && srcShape[1] != ShapedType::kDynamic &&
+        dstShape[1] != ShapedType::kDynamic && *col + dstShape[1] > srcShape[1])
+      return emitOpError("expects indexCol + dst.cols <= src.cols");
+    return success();
+  };
+  auto hasMatExtractSourceLayoutA2A3 = [&](pto::TileBufType srcTy) -> bool {
+    int32_t bl = srcTy.getBLayoutValueI32();
+    int32_t sl = srcTy.getSLayoutValueI32();
+    return bl == static_cast<int32_t>(pto::BLayout::RowMajor) ||
+           (bl != static_cast<int32_t>(pto::BLayout::RowMajor) &&
+            sl == static_cast<int32_t>(pto::SLayout::RowMajor));
+  };
+  auto hasMatExtractSourceLayoutA5 = [&](pto::TileBufType srcTy,
+                                         pto::AddressSpace dstSpace) -> bool {
+    int32_t bl = srcTy.getBLayoutValueI32();
+    int32_t sl = srcTy.getSLayoutValueI32();
+    if (dstSpace == pto::AddressSpace::LEFT) {
+      return (bl == static_cast<int32_t>(pto::BLayout::RowMajor) &&
+              sl == static_cast<int32_t>(pto::SLayout::ColMajor)) ||
+             (bl != static_cast<int32_t>(pto::BLayout::RowMajor) &&
+              sl == static_cast<int32_t>(pto::SLayout::RowMajor)) ||
+             bl == static_cast<int32_t>(pto::BLayout::RowMajor);
+    }
+    return (bl == static_cast<int32_t>(pto::BLayout::RowMajor) &&
+            sl == static_cast<int32_t>(pto::SLayout::ColMajor)) ||
+           (bl != static_cast<int32_t>(pto::BLayout::RowMajor) &&
+            sl == static_cast<int32_t>(pto::SLayout::RowMajor));
+  };
+  auto isA2A3ExtractElemType = [&](Type ty) -> bool {
+    return ty.isInteger(8) || ty.isF16() || ty.isBF16() || ty.isF32();
+  };
+  auto isA5ExtractElemType = [&](Type ty) -> bool {
+    if (auto it = dyn_cast<IntegerType>(ty))
+      return it.getWidth() == 8;
+    if (auto ft = dyn_cast<FloatType>(ty))
+      return ft.getWidth() == 8 || ft.isF16() || ft.isBF16() || ft.isF32();
+    return false;
+  };
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    auto srcTb = dyn_cast<pto::TileBufType>(srcTy);
+    auto dstTb = dyn_cast<pto::TileBufType>(dstTy);
+    if (!srcTb || !dstTb)
+      return emitOpError("expects src and dst to be !pto.tile_buf");
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")) ||
+        failed(verifyIndexOperands()) ||
+        failed(verifyStaticBounds(srcTy, dstTy)))
+      return failure();
+    Type srcElem = getElemTy(srcTy);
+    Type dstElem = getElemTy(dstTy);
+    if (!srcElem || !dstElem || srcElem != dstElem)
+      return emitOpError("expects src and dst to have the same element type");
+    if (!isA2A3ExtractElemType(dstElem))
+      return emitOpError(
+          "expects A2/A3 textract element type to be i8/f16/bf16/f32");
+    auto srcSpace = getPTOMemorySpaceEnum(srcTy);
+    auto dstSpace = getPTOMemorySpaceEnum(dstTy);
+    if (!srcSpace || *srcSpace != pto::AddressSpace::MAT)
+      return emitOpError("expects A2/A3 textract src to use loc=mat");
+    if (!dstSpace || (*dstSpace != pto::AddressSpace::LEFT &&
+                      *dstSpace != pto::AddressSpace::RIGHT))
+      return emitOpError(
+          "expects A2/A3 textract dst to use loc=left or loc=right");
+    if (!hasMatExtractSourceLayoutA2A3(srcTb))
+      return emitOpError("expects A2/A3 textract src to use a supported mat "
+                         "blayout/slayout combination");
+    if (*dstSpace == pto::AddressSpace::LEFT) {
+      if (dstTb.getBLayoutValueI32() !=
+              static_cast<int32_t>(pto::BLayout::RowMajor) ||
+          dstTb.getSLayoutValueI32() !=
+              static_cast<int32_t>(pto::SLayout::RowMajor))
+        return emitOpError("expects A2/A3 left dst to use row_major blayout "
+                           "and row_major slayout");
+    } else {
+      if (dstTb.getBLayoutValueI32() !=
+              static_cast<int32_t>(pto::BLayout::RowMajor) ||
+          dstTb.getSLayoutValueI32() !=
+              static_cast<int32_t>(pto::SLayout::ColMajor))
+        return emitOpError("expects A2/A3 right dst to use row_major blayout "
+                           "and col_major slayout");
+    }
+    return mlir::success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    auto srcTb = dyn_cast<pto::TileBufType>(srcTy);
+    auto dstTb = dyn_cast<pto::TileBufType>(dstTy);
+    if (!srcTb || !dstTb)
+      return emitOpError("expects src and dst to be !pto.tile_buf");
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")) ||
+        failed(verifyIndexOperands()) ||
+        failed(verifyStaticBounds(srcTy, dstTy)))
+      return failure();
+    Type srcElem = getElemTy(srcTy);
+    Type dstElem = getElemTy(dstTy);
+    if (!srcElem || !dstElem || srcElem != dstElem)
+      return emitOpError("expects src and dst to have the same element type");
+    if (!isA5ExtractElemType(dstElem))
+      return emitOpError("expects A5 textract element type to be an "
+                         "fp8/f16/bf16/f32 or int8 family type");
+    auto srcSpace = getPTOMemorySpaceEnum(srcTy);
+    auto dstSpace = getPTOMemorySpaceEnum(dstTy);
+    if (!srcSpace || !dstSpace)
+      return emitOpError("expects src and dst to have explicit loc");
+    bool okPair = (*srcSpace == pto::AddressSpace::MAT &&
+                   (*dstSpace == pto::AddressSpace::LEFT ||
+                    *dstSpace == pto::AddressSpace::RIGHT ||
+                    *dstSpace == pto::AddressSpace::SCALING)) ||
+                  (*srcSpace == pto::AddressSpace::VEC &&
+                   *dstSpace == pto::AddressSpace::MAT);
+    if (!okPair)
+      return emitOpError(
+          "expects A5 textract to use a supported src/dst loc pair");
+    if (*srcSpace == pto::AddressSpace::MAT) {
+      if (!hasMatExtractSourceLayoutA5(srcTb, *dstSpace))
+        return emitOpError("expects A5 textract src to use a supported mat "
+                           "blayout/slayout combination");
+      if (*dstSpace == pto::AddressSpace::LEFT) {
+        if (dstTb.getBLayoutValueI32() !=
+                static_cast<int32_t>(pto::BLayout::ColMajor) ||
+            dstTb.getSLayoutValueI32() !=
+                static_cast<int32_t>(pto::SLayout::RowMajor))
+          return emitOpError("expects A5 left dst to use col_major blayout and "
+                             "row_major slayout");
+      } else if (*dstSpace == pto::AddressSpace::RIGHT) {
+        if (dstTb.getBLayoutValueI32() !=
+                static_cast<int32_t>(pto::BLayout::RowMajor) ||
+            dstTb.getSLayoutValueI32() !=
+                static_cast<int32_t>(pto::SLayout::ColMajor))
+          return emitOpError("expects A5 right dst to use row_major blayout "
+                             "and col_major slayout");
+      }
+    }
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
+}
+mlir::LogicalResult mlir::pto::TInsertOp::verify() {
   Type srcTy = getSrc().getType();
   Type dstTy = getDst().getType();
   if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
@@ -1644,41 +3420,69 @@ mlir::LogicalResult mlir::pto::TExtractOp::verify() {
   if (srcShape.size() != 2 || dstShape.size() != 2)
     return emitOpError("expects rank-2 shaped types for src/dst");
 
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError("expects src element type == dst element type");
+  Type srcElemTy = getElemTy(srcTy);
+  Type dstElemTy = getElemTy(dstTy);
+  bool sameElemTy = srcElemTy == dstElemTy;
+  bool castElemTy =
+      srcElemTy.isF32() && (dstElemTy.isF16() || dstElemTy.isBF16());
+  if (!sameElemTy && !castElemTy)
+    return emitOpError(
+        "expects src/dst element types to match, or src=f32 with dst=f16/bf16");
 
   if (!getIndexRow().getType().isIndex() || !getIndexCol().getType().isIndex())
     return emitOpError("expects indexRow/indexCol to be index type");
 
-  auto rowCst = getIndexRow().getDefiningOp<mlir::arith::ConstantOp>();
-  auto colCst = getIndexCol().getDefiningOp<mlir::arith::ConstantOp>();
-  if (rowCst && colCst) {
-    auto rowAttr = mlir::dyn_cast<mlir::IntegerAttr>(rowCst.getValue());
-    auto colAttr = mlir::dyn_cast<mlir::IntegerAttr>(colCst.getValue());
-    if (rowAttr && colAttr) {
-	  int64_t r0 = rowAttr.getInt();
-	  int64_t c0 = colAttr.getInt();
-	  if (r0 < 0 || c0 < 0)
-	    return emitOpError("indexRow/indexCol must be non-negative");
+  auto readConstIndex = [&](Value v, int64_t &out) -> bool {
+    if (auto cOp = v.getDefiningOp<mlir::arith::ConstantIndexOp>()) {
+      out = cOp.value();
+      return true;
     }
-  }
+    if (auto cInt = v.getDefiningOp<mlir::arith::ConstantIntOp>()) {
+      out = cInt.value();
+      return true;
+    }
+    if (auto cOp = v.getDefiningOp<mlir::arith::ConstantOp>()) {
+      if (auto ia = mlir::dyn_cast<mlir::IntegerAttr>(cOp.getValue())) {
+        out = ia.getInt();
+        return true;
+      }
+    }
+    return false;
+  };
+
+  int64_t r0 = 0;
+  int64_t c0 = 0;
+  bool rowConst = readConstIndex(getIndexRow(), r0);
+  bool colConst = readConstIndex(getIndexCol(), c0);
+  if (rowConst && r0 < 0)
+    return emitOpError("indexRow must be non-negative");
+  if (colConst && c0 < 0)
+    return emitOpError("indexCol must be non-negative");
+
+  int64_t srcRows = srcShape[0];
+  int64_t srcCols = srcShape[1];
+  int64_t dstRows = dstShape[0];
+  int64_t dstCols = dstShape[1];
+  if (rowConst && srcRows != mlir::ShapedType::kDynamic &&
+      dstRows != mlir::ShapedType::kDynamic && r0 + srcRows > dstRows)
+    return emitOpError("indexRow + src rows exceeds dst rows");
+  if (colConst && srcCols != mlir::ShapedType::kDynamic &&
+      dstCols != mlir::ShapedType::kDynamic && c0 + srcCols > dstCols)
+    return emitOpError("indexCol + src cols exceeds dst cols");
 
   return mlir::success();
 }
-//===----------------------------------------------------------------------===//
-// TFillPadOp_DPS verifier
-//===----------------------------------------------------------------------===//
 
-mlir::LogicalResult mlir::pto::TFillPadOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
+static mlir::LogicalResult verifyTFillPadLike(Operation *op, Type srcTy,
+                                              Type dstTy, bool allowDstExpand,
+                                              llvm::StringRef opName) {
   if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError("expects src/dst to be PTO shaped-like types");
+    return op->emitError("expects src/dst to be PTO shaped-like types");
 
   auto srcShape = getShapeVec(srcTy);
   auto dstShape = getShapeVec(dstTy);
   if (srcShape.size() != 2 || dstShape.size() != 2)
-    return emitOpError("expects rank-2 shaped types for src/dst");
+    return op->emitError("expects rank-2 shaped types for src/dst");
 
   auto srcElem = getElemTy(srcTy);
   auto dstElem = getElemTy(dstTy);
@@ -1694,368 +3498,641 @@ mlir::LogicalResult mlir::pto::TFillPadOp::verify() {
   int64_t srcB = getElemBytes(srcElem);
   int64_t dstB = getElemBytes(dstElem);
   if (srcB < 0 || dstB < 0)
-    return emitOpError("unsupported element type (expects int/float element types)");
+    return op->emitError(
+        "unsupported element type (expects int/float element types)");
   if (srcB != dstB)
-    return emitOpError("expects sizeof(src element) == sizeof(dst element)");
+    return op->emitError("expects sizeof(src element) == sizeof(dst element)");
   if (!(srcB == 1 || srcB == 2 || srcB == 4))
-    return emitOpError("expects element size to be 1, 2, or 4 bytes");
+    return op->emitError("expects element size to be 1, 2, or 4 bytes");
 
-  if (srcShape != dstShape)
-    return emitOpError("expects src and dst to have the same static shape for tfillpad");
-  
+  if (auto dstTileTy = mlir::dyn_cast<mlir::pto::TileBufType>(dstTy)) {
+    auto padAttr =
+        mlir::dyn_cast<mlir::pto::PadValueAttr>(dstTileTy.getPadValueAttr());
+    if (!padAttr || padAttr.getValue() == mlir::pto::PadValue::Null)
+      return op->emitError() << "expects dst PadVal != Null for " << opName;
+  }
+
+  if (!allowDstExpand) {
+    if (srcShape != dstShape)
+      return op->emitError()
+             << "expects src and dst to have the same static shape for "
+             << opName;
+    return mlir::success();
+  }
+
+  if (srcShape[0] > dstShape[0] || srcShape[1] > dstShape[1]) {
+    return op->emitError()
+           << "expects dst static shape to be >= src static shape for "
+           << opName;
+  }
 
   return mlir::success();
 }
-//===----------------------------------------------------------------------===//
-// TGatherOp_DPS verifier
-//===----------------------------------------------------------------------===//
+
+mlir::LogicalResult mlir::pto::TFillPadOp::verify() {
+  return verifyTFillPadLike(getOperation(), getSrc().getType(),
+                            getDst().getType(),
+                            /*allowDstExpand=*/false, "tfillpad");
+}
+
+mlir::LogicalResult mlir::pto::TFillPadExpandOp::verify() {
+  return verifyTFillPadLike(getOperation(), getSrc().getType(),
+                            getDst().getType(),
+                            /*allowDstExpand=*/true, "tfillpad_expand");
+}
 
 // TGather: must provide exactly one of {indices operand, maskPattern attr}.
 llvm::LogicalResult mlir::pto::TGatherOp::verify() {
-  Value indices = getIndices();                 // optional operand (may be null)
-  auto maskAttr = getMaskPatternAttr();         // optional attr (may be null)
+  auto verifyCommon = [&](bool allow16BitIndices,
+                          bool allowA5MaskTypes) -> LogicalResult {
+    Value indices = getIndices();
+    auto maskAttr = getMaskPatternAttr();
+    const bool hasIdx = static_cast<bool>(indices);
+    const bool hasMask = static_cast<bool>(maskAttr);
+    if (hasIdx == hasMask)
+      return emitOpError() << "expects exactly one of: 'indices' operand OR "
+                              "'maskPattern' attribute";
 
-  const bool hasIdx  = (bool)indices;
-  const bool hasMask = (bool)maskAttr;
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
 
-  if (hasIdx == hasMask) {
-    return emitOpError()
-        << "expects exactly one of: 'indices' operand OR 'maskPattern' attribute";
-  }
+    auto dstValid = getValidShapeVec(dstTy);
+    auto dstShape = getShapeVec(dstTy);
+    if (dstValid.size() == 2 && dstShape.size() == 2 &&
+        dstValid[1] != ShapedType::kDynamic &&
+        dstShape[1] != ShapedType::kDynamic && dstValid[1] != dstShape[1])
+      return emitOpError("expects dst valid_shape[1] to equal dst cols");
 
-  // Basic type sanity: src0/dst element types should match.
-  Type src0Ty = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like types for src/dst";
+    if (hasIdx) {
+      Type idxTy = indices.getType();
+      if (failed(verifyTileBufCommon(*this, idxTy, "indices")))
+        return failure();
+      Type srcElem = getElemTy(srcTy);
+      Type dstElem = getElemTy(dstTy);
+      if (!srcElem || !dstElem)
+        return emitOpError("failed to get element type for src/dst");
+      if (srcElem != dstElem)
+        return emitOpError("expects src and dst to have the same element type");
+      if (!isSupportedGatherElemTypeA2A3(srcElem) ||
+          !isSupportedGatherElemTypeA2A3(dstElem))
+        return emitOpError("expects gather src/dst element type to be "
+                           "i16/u16/i32/u32/f16/f32");
+      auto idxElem = dyn_cast<IntegerType>(getElemTy(idxTy));
+      if (!idxElem)
+        return emitOpError() << "indices element type must be integer";
+      unsigned width = idxElem.getWidth();
+      if (!(width == 32 || (allow16BitIndices && width == 16)))
+        return emitOpError() << "expects indices element type to be i32/u32"
+                             << (allow16BitIndices ? " or i16/u16" : "");
+      auto idxValid = getValidShapeVec(idxTy);
+      if (idxValid.size() == 2 && getShapeVec(idxTy).size() == 2 &&
+          idxValid[1] != ShapedType::kDynamic &&
+          getShapeVec(idxTy)[1] != ShapedType::kDynamic &&
+          idxValid[1] != getShapeVec(idxTy)[1])
+        return emitOpError(
+            "expects indices valid_shape[1] to equal indices cols");
+      return success();
+    }
 
-  if (getElemTy(src0Ty) != getElemTy(dstTy))
-    return emitOpError() << "src0 and dst must have the same element type";
-
-  // If index-based form, indices must be integer element type (at least).
-  if (hasIdx) {
-    Type idxTy = indices.getType();
-    if (!isPTOShapedLike(idxTy))
-      return emitOpError() << "indices must be PTO shaped-like type";
-    if (!llvm::isa<IntegerType>(getElemTy(idxTy)))
-      return emitOpError() << "indices element type must be integer";
-  }
-
-  return success();
+    Type srcElem = getElemTy(srcTy);
+    Type dstElem = getElemTy(dstTy);
+    if (!srcElem || !dstElem)
+      return emitOpError("failed to get element type for src/dst");
+    if (!isRowMajorTileBuf(srcTy) || !isRowMajorTileBuf(dstTy))
+      return emitOpError("expects src and dst to use row-major layout");
+    auto srcSpace = getPTOMemorySpaceEnum(srcTy);
+    auto dstSpace = getPTOMemorySpaceEnum(dstTy);
+    if (!srcSpace || !dstSpace || *srcSpace != pto::AddressSpace::VEC ||
+        *dstSpace != pto::AddressSpace::VEC)
+      return emitOpError("expects src and dst to be in the vec address space");
+    unsigned srcElemBytes = srcElem.getIntOrFloatBitWidth() / 8;
+    unsigned dstElemBytes = dstElem.getIntOrFloatBitWidth() / 8;
+    if (srcElemBytes != dstElemBytes)
+      return emitOpError("expects src and dst element sizes to match");
+    if (allowA5MaskTypes) {
+      if (!(srcElemBytes == 1 || srcElemBytes == 2 || srcElemBytes == 4))
+        return emitOpError("expects A5 mask-pattern gather element size to be "
+                           "1, 2, or 4 bytes");
+      if (!isSupportedGatherElemTypeA5(srcElem) ||
+          !isSupportedGatherElemTypeA5(dstElem))
+        return emitOpError(
+            "expects A5 mask-pattern gather src/dst element type to be "
+            "i8/u8/i16/u16/i32/u32/f16/bf16/f32/fp8-like");
+    } else {
+      if (!(srcElemBytes == 2 || srcElemBytes == 4))
+        return emitOpError("expects A2/A3 mask-pattern gather element size to "
+                           "be 2 or 4 bytes");
+      if (!(isSupportedGatherElemTypeA2A3(srcElem) || srcElem.isBF16()) ||
+          !(isSupportedGatherElemTypeA2A3(dstElem) || dstElem.isBF16()))
+        return emitOpError("expects A2/A3 mask-pattern gather src/dst element "
+                           "type to be i16/u16/i32/u32/f16/bf16/f32");
+    }
+    return success();
+  };
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    return verifyCommon(/*allow16BitIndices=*/false,
+                        /*allowA5MaskTypes=*/false);
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    return verifyCommon(/*allow16BitIndices=*/true, /*allowA5MaskTypes=*/true);
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 mlir::LogicalResult mlir::pto::TGatherBOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type offTy = getOffsets().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(offTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like types for src/offsets/dst";
+  auto verifyCommon = [&]() -> FailureOr<std::pair<Type, Type>> {
+    Type srcTy = getSrc().getType();
+    Type offTy = getOffsets().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, offTy, "offsets")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    auto offElem = getElemTy(offTy).dyn_cast<IntegerType>();
+    if (!offElem || offElem.getWidth() != 32 || !offElem.isUnsigned())
+      return emitOpError() << "expects offsets element type to be ui32";
+    auto srcElemTy = getElemTy(srcTy);
+    auto dstElemTy = getElemTy(dstTy);
+    if (!srcElemTy || !dstElemTy)
+      return emitOpError() << "failed to get element type for src/dst";
+    return std::make_pair(srcElemTy, dstElemTy);
+  };
 
-  auto srcShape = getShapeVec(srcTy);
-  auto offShape = getShapeVec(offTy);
-  auto dstShape = getShapeVec(dstTy);
-  if (srcShape.size() != offShape.size() || srcShape.size() != dstShape.size())
-    return emitOpError() << "expects src/offsets/dst to have the same rank";
+  auto isSupportedGatherBElemType = [](Type ty) -> bool {
+    if (ty.isBF16() || ty.isF16() || ty.isF32())
+      return true;
+    if (auto it = mlir::dyn_cast<IntegerType>(ty)) {
+      unsigned width = it.getWidth();
+      return width == 8 || width == 16 || width == 32;
+    }
+    return false;
+  };
 
-  if (srcShape != offShape || srcShape != dstShape)
-    return emitOpError() << "expects src/offsets/dst to have the same shape";
-
-  // Offsets are interpreted as uint32 byte offsets by implementation.
-  auto offElem = getElemTy(offTy).dyn_cast<IntegerType>();
-  if (!offElem || offElem.getWidth() != 32 || !offElem.isUnsigned())
-    return emitOpError() << "expects offsets element type to be ui32";
-
-  // Dst/src element size must be 1/2/4 bytes.
-  auto srcElemTy = getElemTy(srcTy);
-  auto dstElemTy = getElemTy(dstTy);
-
-  auto elemBits = [](mlir::Type t) -> std::optional<unsigned> {
-    if (auto i = t.dyn_cast<mlir::IntegerType>())
-      return i.getWidth();
-    if (auto f = t.dyn_cast<mlir::FloatType>())
-      return f.getWidth();
+  auto getElemBytes = [](Type ty) -> std::optional<unsigned> {
+    if (ty.isBF16())
+      return 2;
+    if (auto it = mlir::dyn_cast<IntegerType>(ty))
+      return it.getWidth() / 8;
+    if (auto ft = mlir::dyn_cast<FloatType>(ty))
+      return ft.getWidth() / 8;
     return std::nullopt;
   };
 
-  auto sb = elemBits(srcElemTy);
-  auto db = elemBits(dstElemTy);
-  if (!sb || !db)
-    return emitOpError() << "expects src/dst element types to be int/float/half/bf16-like scalars";
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    FailureOr<std::pair<Type, Type>> elems = verifyCommon();
+    if (failed(elems))
+      return failure();
+    Type dstTy = getDst().getType();
+    Type srcElemTy = elems->first;
+    Type dstElemTy = elems->second;
+    if (!isRowMajorTileBuf(dstTy))
+      return emitOpError() << "expects dst to use row-major layout";
+    auto dstBytes = getElemBytes(dstElemTy);
+    if (!dstBytes || (*dstBytes != 1 && *dstBytes != 2 && *dstBytes != 4))
+      return emitOpError() << "expects dst element size to be 1, 2, or 4 bytes";
+    if (!isSupportedGatherBElemType(srcElemTy) ||
+        !isSupportedGatherBElemType(dstElemTy))
+      return emitOpError() << "expects src/dst element type to be "
+                              "i8/u8/i16/u16/i32/u32/f16/bf16/f32";
+    return mlir::success();
+  };
 
-  auto bytesOk = [](unsigned bits) { return bits == 8 || bits == 16 || bits == 32; };
-  if (!bytesOk(*sb) || !bytesOk(*db))
-    return emitOpError() << "expects src/dst element size to be 1/2/4 bytes";
+  auto verifyA5 = [&]() -> LogicalResult {
+    FailureOr<std::pair<Type, Type>> elems = verifyCommon();
+    if (failed(elems))
+      return failure();
+    Type srcElemTy = elems->first;
+    Type dstElemTy = elems->second;
+    auto dstBytes = getElemBytes(dstElemTy);
+    if (!dstBytes || (*dstBytes != 1 && *dstBytes != 2 && *dstBytes != 4))
+      return emitOpError() << "expects dst element size to be 1, 2, or 4 bytes";
+    if (!isSupportedGatherBElemType(srcElemTy) ||
+        !isSupportedGatherBElemType(dstElemTy))
+      return emitOpError() << "expects src/dst element type to be "
+                              "i8/u8/i16/u16/i32/u32/f16/bf16/f32";
+    return mlir::success();
+  };
 
-  return mlir::success();
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 
-//===----------------------------------------------------------------------===//
-// TLOG verifier (PTO.cpp)
-//===----------------------------------------------------------------------===//
-
 mlir::LogicalResult mlir::pto::TLogOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type srcTy = getSrc().getType();
   Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like types for src/dst";
-
+  if (failed(verifyVecTileUnaryOp(*this, srcTy, dstTy, "src", "dst",
+                                  /*allowBf16=*/false, /*allowInt8=*/false)))
+    return failure();
+  if (failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+    return failure();
   auto elemTy = getElemTy(srcTy);
   if (!(elemTy.isF16() || elemTy.isF32()))
     return emitOpError() << "expects element type to be f16 or f32";
-  if (getElemTy(dstTy) != elemTy)
-    return emitOpError() << "expects src/dst to have the same element type";
-
-  auto s = getShapeVec(srcTy);
-  auto d = getShapeVec(dstTy);
-  if (s.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src/dst to be rank-2 (tile-shaped)";
-
-  for (int i = 0; i < 2; ++i) {
-    if (s[i] != ShapedType::kDynamic && d[i] != ShapedType::kDynamic && s[i] != d[i])
-      return emitOpError() << "expects src/dst shapes to match";
-  }
-
   return mlir::success();
 }
-//===----------------------------------------------------------------------===//
-// TLRELU verifier (PTO.cpp)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TLReluOp::verify() {
   Type srcTy = getSrc().getType();
   Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like types for src/dst";
-
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError() << "expects src/dst to have the same element type";
-
-  auto s = getShapeVec(srcTy);
-  auto d = getShapeVec(dstTy);
-  if (s.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src/dst to be rank-2 (tile-shaped)";
-
-  for (int i = 0; i < 2; ++i) {
-    if (s[i] != ShapedType::kDynamic && d[i] != ShapedType::kDynamic && s[i] != d[i])
-      return emitOpError() << "expects src/dst shapes to match";
-  }
-
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    if (failed(verifyVecTileStorage(*this, srcTy, "src")) ||
+        failed(verifyVecTileStorage(*this, dstTy, "dst")))
+      return failure();
+    if (failed(
+            verifyTileBufSameShapeAndElem(*this, srcTy, dstTy, "src", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+      return failure();
+    auto valid = getValidShapeVec(srcTy);
+    if (valid.size() != 2)
+      return emitOpError("expects src to have rank-2 valid_shape");
+    if (valid[0] != ShapedType::kDynamic && valid[0] <= 0)
+      return emitOpError("expects src valid_shape[0] to be positive");
+    if (valid[1] != ShapedType::kDynamic && valid[1] <= 0)
+      return emitOpError("expects src valid_shape[1] to be positive");
+    Type elemTy = getElemTy(srcTy);
+    if (!(elemTy.isF16() || elemTy.isF32()))
+      return emitOpError()
+             << "expects A2/A3 tlrelu element type to be f16 or f32";
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    if (failed(verifyVecTileStorage(*this, srcTy, "src")) ||
+        failed(verifyVecTileStorage(*this, dstTy, "dst")))
+      return failure();
+    if (failed(
+            verifyTileBufSameShapeAndElem(*this, srcTy, dstTy, "src", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+      return failure();
+    Type elemTy = getElemTy(srcTy);
+    if (!(elemTy.isF16() || elemTy.isF32()))
+      return emitOpError() << "expects A5 tlrelu element type to be f16 or f32";
+    if (!getSlope().getType().isF32())
+      return emitOpError() << "expects slope to have type f32";
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// TMAX verifier (PTO.cpp)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TMaxOp::verify() {
-  Type src0Ty = getSrc0().getType();
-  Type src1Ty = getSrc1().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like types for src0/src1/dst";
-
-  if (getElemTy(src0Ty) != getElemTy(dstTy) || getElemTy(src1Ty) != getElemTy(dstTy))
-    return emitOpError() << "expects src0/src1/dst to have the same element type";
-
-  auto s0 = getShapeVec(src0Ty);
-  auto s1 = getShapeVec(src1Ty);
-  auto d = getShapeVec(dstTy);
-  if (s0.size() != 2 || s1.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src0/src1/dst to be rank-2 (tile-shaped)";
-
-  for (int i = 0; i < 2; ++i) {
-    if (s0[i] != ShapedType::kDynamic && d[i] != ShapedType::kDynamic && s0[i] != d[i])
-      return emitOpError() << "expects src0/dst shapes to match";
-    if (s1[i] != ShapedType::kDynamic && d[i] != ShapedType::kDynamic && s1[i] != d[i])
-      return emitOpError() << "expects src1/dst shapes to match";
-  }
-
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, src0Ty, src1Ty, "src0",
+                                             "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0",
+                                             "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, src0Ty, src1Ty, "src0",
+                                           "src1")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    Type elem = getElemTy(src0Ty);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A2/A3 tmax element type to be i32/i16/f16/f32");
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, src0Ty, src1Ty, "src0",
+                                             "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0",
+                                             "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, src0Ty, src1Ty, "src0",
+                                           "src1")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    Type elem = getElemTy(src0Ty);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isInteger(8) ||
+          elem.isF16() || elem.isF32()))
+      return emitOpError(
+          "expects A5 tmax element type to be i32/u32/i16/u16/i8/u8/f16/f32");
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// TMAXS verifier (PTO.cpp)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TMaxSOp::verify() {
-  Type src0Ty = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like types for src/dst";
-
-  if (getElemTy(src0Ty) != getElemTy(dstTy))
-    return emitOpError() << "expects src0/dst to have the same element type";
-
-  auto s0 = getShapeVec(src0Ty);
-  auto d = getShapeVec(dstTy);
-  if (s0.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src0/dst to be rank-2 (tile-shaped)";
-
-  for (int i = 0; i < 2; ++i) {
-    if (s0[i] != ShapedType::kDynamic && d[i] != ShapedType::kDynamic && s0[i] != d[i])
-      return emitOpError() << "expects src0/dst shapes to match";
-  }
-
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyScalarTileOp(*this, srcTy, dstTy, "src", "dst",
+                                  /*requireValidRowsEqual=*/true,
+                                  /*requireValidColsEqual=*/true)))
+      return failure();
+    Type scalarTy = getScalar().getType();
+    if (!scalarTy.isa<IntegerType, FloatType>())
+      return emitOpError("scalar must be a scalar type (integer/float)");
+    Type elem = getElemTy(srcTy);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A2/A3 tmaxs element type to be i32/i16/f16/f32");
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyScalarTileOp(*this, srcTy, dstTy, "src", "dst",
+                                  /*requireValidRowsEqual=*/true,
+                                  /*requireValidColsEqual=*/true)))
+      return failure();
+    Type scalarTy = getScalar().getType();
+    if (!scalarTy.isa<IntegerType, FloatType>())
+      return emitOpError("scalar must be a scalar type (integer/float)");
+    Type elem = getElemTy(srcTy);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isInteger(8) ||
+          elem.isF16() || elem.isBF16() || elem.isF32()))
+      return emitOpError("expects A5 tmaxs element type to be "
+                         "i32/u32/i16/u16/i8/u8/f16/bf16/f32");
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// TMIN verifier (PTO.cpp)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TMinOp::verify() {
-  Type src0Ty = getSrc0().getType();
-  Type src1Ty = getSrc1().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like types for src0/src1/dst";
-
-  if (getElemTy(src0Ty) != getElemTy(src1Ty) || getElemTy(src0Ty) != getElemTy(dstTy))
-    return emitOpError() << "expects src0/src1/dst to have the same element type";
-
-  auto s0 = getShapeVec(src0Ty);
-  auto s1 = getShapeVec(src1Ty);
-  auto d = getShapeVec(dstTy);
-  if (s0.size() != 2 || s1.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src0/src1/dst to be rank-2 (tile-shaped)";
-
-  for (int i = 0; i < 2; ++i) {
-    if (s0[i] != ShapedType::kDynamic && s1[i] != ShapedType::kDynamic && s0[i] != s1[i])
-      return emitOpError() << "expects src0/src1 shapes to match";
-    if (s0[i] != ShapedType::kDynamic && d[i] != ShapedType::kDynamic && s0[i] != d[i])
-      return emitOpError() << "expects src0/dst shapes to match";
-  }
-
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, src0Ty, src1Ty, "src0",
+                                             "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0",
+                                             "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, src0Ty, src1Ty, "src0",
+                                           "src1")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    Type elem = getElemTy(src0Ty);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A2/A3 tmin element type to be i32/i16/f16/f32");
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, src0Ty, src1Ty, "src0",
+                                             "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0",
+                                             "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, src0Ty, src1Ty, "src0",
+                                           "src1")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    Type elem = getElemTy(src0Ty);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isInteger(8) ||
+          elem.isF16() || elem.isF32()))
+      return emitOpError(
+          "expects A5 tmin element type to be i32/u32/i16/u16/i8/u8/f16/f32");
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// TMINS verifier (PTO.cpp)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TMinSOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src/dst";
-
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError() << "expects src/dst to have the same element type";
-
-  auto s = getShapeVec(srcTy);
-  auto d = getShapeVec(dstTy);
-  if (s.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src/dst to be rank-2 (tile-shaped)";
-  for (int i = 0; i < 2; ++i) {
-    if (s[i] != mlir::ShapedType::kDynamic && d[i] != mlir::ShapedType::kDynamic &&
-        s[i] != d[i])
-      return emitOpError() << "expects src/dst shapes to match";
-  }
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    if (failed(verifyScalarTileOp(*this, getSrc().getType(), getDst().getType(),
+                                  "src", "dst",
+                                  /*requireValidRowsEqual=*/true,
+                                  /*requireValidColsEqual=*/true)))
+      return failure();
+    Type elem = getElemTy(getSrc().getType());
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A2/A3 tmins element type to be i32/i16/f16/f32");
+    Type scalarTy = getScalar().getType();
+    if (!scalarTy.isa<IntegerType, FloatType>())
+      return emitOpError("scalar must be a scalar type (integer/float)");
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    if (failed(verifyScalarTileOp(*this, getSrc().getType(), getDst().getType(),
+                                  "src", "dst",
+                                  /*requireValidRowsEqual=*/false,
+                                  /*requireValidColsEqual=*/true)))
+      return failure();
+    Type elem = getElemTy(getSrc().getType());
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isInteger(8) ||
+          elem.isF16() || elem.isBF16() || elem.isF32()))
+      return emitOpError("expects A5 tmins element type to be "
+                         "i32/u32/i16/u16/i8/u8/f16/bf16/f32");
+    Type scalarTy = getScalar().getType();
+    if (!scalarTy.isa<IntegerType, FloatType>())
+      return emitOpError("scalar must be a scalar type (integer/float)");
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TMOV DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
+
 mlir::LogicalResult mlir::pto::TMovOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src/dst";
-
-  auto getElemTy = [](Type t) -> Type {
-    if (auto mr = dyn_cast<MemRefType>(t)) return mr.getElementType();
-    if (auto rt = dyn_cast<RankedTensorType>(t)) return rt.getElementType();
-    if (auto tb = dyn_cast<mlir::pto::TileBufType>(t)) return tb.getElementType();
-    if (auto tv = dyn_cast<mlir::pto::PartitionTensorViewType>(t)) return tv.getElementType();
-    return Type();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    auto srcShape = getShapeVec(srcTy);
+    auto dstShape = getShapeVec(dstTy);
+    if (srcShape != dstShape)
+      return emitOpError() << "expects src and dst to have the same shape";
+    auto srcSpace = getPTOMemorySpaceEnum(srcTy);
+    auto dstSpace = getPTOMemorySpaceEnum(dstTy);
+    if (!srcSpace || !dstSpace)
+      return emitOpError()
+             << "expects src and dst to have explicit address spaces";
+    bool okPair = (*srcSpace == pto::AddressSpace::MAT &&
+                   (*dstSpace == pto::AddressSpace::LEFT ||
+                    *dstSpace == pto::AddressSpace::RIGHT ||
+                    *dstSpace == pto::AddressSpace::BIAS ||
+                    *dstSpace == pto::AddressSpace::SCALING)) ||
+                  (*srcSpace == pto::AddressSpace::VEC &&
+                   *dstSpace == pto::AddressSpace::VEC) ||
+                  (*srcSpace == pto::AddressSpace::ACC &&
+                   *dstSpace == pto::AddressSpace::MAT);
+    if (!okPair)
+      return emitOpError()
+             << "expects an A2/A3-supported tmov address-space pair";
+    auto srcTb = dyn_cast<pto::TileBufType>(srcTy);
+    auto dstTb = dyn_cast<pto::TileBufType>(dstTy);
+    if (srcTb && dstTb && *srcSpace == pto::AddressSpace::ACC &&
+        *dstSpace == pto::AddressSpace::MAT &&
+        dstTb.getSFractalSizeI32() != 512)
+      return emitOpError()
+             << "expects A2/A3 acc-to-mat tmov destination fractal to be 512";
+    return mlir::success();
   };
-  auto getShapeVec = [](Type t) -> SmallVector<int64_t, 4> {
-    if (auto mr = dyn_cast<MemRefType>(t))
-      return SmallVector<int64_t, 4>(mr.getShape().begin(), mr.getShape().end());
-    if (auto rt = dyn_cast<RankedTensorType>(t))
-      return SmallVector<int64_t, 4>(rt.getShape().begin(), rt.getShape().end());
-    if (auto tb = dyn_cast<mlir::pto::TileBufType>(t))
-      return SmallVector<int64_t, 4>(tb.getShape().begin(), tb.getShape().end());
-    if (auto tv = dyn_cast<mlir::pto::PartitionTensorViewType>(t))
-      return SmallVector<int64_t, 4>(tv.getShape().begin(), tv.getShape().end());
-    return {};
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    auto srcSpace = getPTOMemorySpaceEnum(srcTy);
+    auto dstSpace = getPTOMemorySpaceEnum(dstTy);
+    if (!srcSpace || !dstSpace)
+      return emitOpError()
+             << "expects src and dst to have explicit address spaces";
+    auto srcShape = getShapeVec(srcTy);
+    auto dstShape = getShapeVec(dstTy);
+    if (*srcSpace == pto::AddressSpace::MAT && srcShape != dstShape)
+      return emitOpError()
+             << "expects A5 mat-source tmov to use matching src/dst shapes";
+    bool okPair = (*srcSpace == pto::AddressSpace::MAT &&
+                   (*dstSpace == pto::AddressSpace::LEFT ||
+                    *dstSpace == pto::AddressSpace::RIGHT ||
+                    *dstSpace == pto::AddressSpace::BIAS ||
+                    *dstSpace == pto::AddressSpace::SCALING)) ||
+                  (*srcSpace == pto::AddressSpace::VEC &&
+                   (*dstSpace == pto::AddressSpace::VEC ||
+                    *dstSpace == pto::AddressSpace::MAT)) ||
+                  (*srcSpace == pto::AddressSpace::ACC &&
+                   (*dstSpace == pto::AddressSpace::VEC ||
+                    *dstSpace == pto::AddressSpace::MAT));
+    if (!okPair)
+      return emitOpError() << "expects an A5-supported tmov address-space pair";
+    return mlir::success();
   };
-
-  Type srcElem = getElemTy(srcTy);
-  Type dstElem = getElemTy(dstTy);
-  if (!srcElem || !dstElem || srcElem != dstElem)
-    return emitOpError() << "expects src/dst to have the same element type";
-
-  auto srcShape = getShapeVec(srcTy);
-  auto dstShape = getShapeVec(dstTy);
-  if (!srcShape.empty() && !dstShape.empty()) {
-    if (srcShape.size() != dstShape.size())
-      return emitOpError() << "expects src/dst to have the same rank";
-    for (size_t i = 0; i < srcShape.size(); ++i) {
-      if (srcShape[i] != ShapedType::kDynamic && dstShape[i] != ShapedType::kDynamic &&
-          srcShape[i] != dstShape[i])
-        return emitOpError() << "expects src/dst shapes to match";
-    }
-  }
-
-  return mlir::success();
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TMOV_FP DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TMovFPOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type fpTy  = getFp().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(fpTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src/fp/dst";
-
-  // fp must have SCALING address space when memory space is modeled.
-  if (auto fpMemref = dyn_cast<MemRefType>(fpTy)) {
-    auto fpAddrSpaceAttr =
-        mlir::dyn_cast_or_null<mlir::pto::AddressSpaceAttr>(fpMemref.getMemorySpace());
-    if (!fpAddrSpaceAttr ||
-        fpAddrSpaceAttr.getAddressSpace() != mlir::pto::AddressSpace::SCALING)
-      return emitOpError() << "expects fp to have SCALING address space";
-  } else if (auto fpTile = dyn_cast<mlir::pto::TileBufType>(fpTy)) {
-    auto fpAddrSpaceAttr =
-        mlir::dyn_cast_or_null<mlir::pto::AddressSpaceAttr>(fpTile.getMemorySpace());
-    if (!fpAddrSpaceAttr ||
-        fpAddrSpaceAttr.getAddressSpace() != mlir::pto::AddressSpace::SCALING)
-      return emitOpError() << "expects fp to have SCALING address space";
-  }
-
-  if (auto it = mlir::dyn_cast<mlir::IntegerType>(getElemTy(fpTy))) {
-    if (it.getWidth() != 64)
-      return emitOpError() << "expects fp element type to be i64/ui64";
-  }
-
-  auto ss = getShapeVec(srcTy);
-  auto ds = getShapeVec(dstTy);
-  if (ss.size() >= 2 && ds.size() >= 2) {
-    int64_t sR = ss[ss.size() - 2];
-    int64_t sC = ss[ss.size() - 1];
-    int64_t dR = ds[ds.size() - 2];
-    int64_t dC = ds[ds.size() - 1];
-    if (sR != mlir::ShapedType::kDynamic && dR != mlir::ShapedType::kDynamic && sR != dR)
-      return emitOpError() << "expects src/dst rows to match";
-    if (sC != mlir::ShapedType::kDynamic && dC != mlir::ShapedType::kDynamic && sC != dC)
-      return emitOpError() << "expects src/dst cols to match";
-  }
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type fpTy = getFp().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, fpTy, "fp")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    auto srcElemTy = getElemTy(srcTy);
+    auto srcIntTy = dyn_cast<IntegerType>(srcElemTy);
+    if (!(srcElemTy.isF32() ||
+          (srcIntTy && srcIntTy.getWidth() == 32 &&
+           (srcIntTy.isSignless() || srcIntTy.isUnsigned()))))
+      return emitOpError()
+             << "expects src to have element type f32, i32, or u32";
+    auto fpSpace = getPTOMemorySpaceEnum(fpTy);
+    if (!fpSpace || *fpSpace != mlir::pto::AddressSpace::SCALING)
+      return emitOpError() << "expects fp to be in the scaling address space";
+    auto srcSpace = getPTOMemorySpaceEnum(srcTy);
+    if (!srcSpace || *srcSpace != mlir::pto::AddressSpace::ACC)
+      return emitOpError() << "expects src to be in the acc address space";
+    auto dstSpace = getPTOMemorySpaceEnum(dstTy);
+    if (!dstSpace || *dstSpace != mlir::pto::AddressSpace::MAT)
+      return emitOpError() << "expects dst to be in the mat address space";
+    auto srcTb = dyn_cast<pto::TileBufType>(srcTy);
+    auto dstTb = dyn_cast<pto::TileBufType>(dstTy);
+    if (srcTb && (srcTb.getBLayoutValueI32() !=
+                      static_cast<int32_t>(pto::BLayout::ColMajor) ||
+                  srcTb.getSLayoutValueI32() !=
+                      static_cast<int32_t>(pto::SLayout::RowMajor)))
+      return emitOpError()
+             << "expects src to use blayout=col_major and slayout=row_major";
+    if (dstTb && (dstTb.getBLayoutValueI32() !=
+                      static_cast<int32_t>(pto::BLayout::ColMajor) ||
+                  dstTb.getSLayoutValueI32() !=
+                      static_cast<int32_t>(pto::SLayout::RowMajor)))
+      return emitOpError()
+             << "expects dst to use blayout=col_major and slayout=row_major";
+    if (dstTb && dstTb.getSFractalSizeI32() != 512)
+      return emitOpError() << "expects dst to use fractal size 512";
+    return mlir::success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type fpTy = getFp().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, fpTy, "fp")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    auto srcElemTy = getElemTy(srcTy);
+    auto srcIntTy = dyn_cast<IntegerType>(srcElemTy);
+    if (!(srcElemTy.isF32() ||
+          (srcIntTy && srcIntTy.getWidth() == 32 &&
+           (srcIntTy.isSignless() || srcIntTy.isUnsigned()))))
+      return emitOpError()
+             << "expects src to have element type f32, i32, or u32";
+    auto fpSpace = getPTOMemorySpaceEnum(fpTy);
+    if (!fpSpace || *fpSpace != mlir::pto::AddressSpace::SCALING)
+      return emitOpError() << "expects fp to be in the scaling address space";
+    auto srcTb = dyn_cast<pto::TileBufType>(srcTy);
+    if (srcTb && (srcTb.getBLayoutValueI32() !=
+                      static_cast<int32_t>(pto::BLayout::ColMajor) ||
+                  srcTb.getSLayoutValueI32() !=
+                      static_cast<int32_t>(pto::SLayout::RowMajor)))
+      return emitOpError()
+             << "expects src to use blayout=col_major and slayout=row_major";
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 // 辅助函数：获取 Rank，支持 ShapedType 和 PTO TileTypes
 static int64_t getRankHelper(Type t) {
-  if (auto s = dyn_cast<ShapedType>(t)) return s.getRank();
-  if (auto tile = dyn_cast<pto::TileBufType>(t)) return tile.getRank();
-  if (auto view = dyn_cast<pto::PartitionTensorViewType>(t)) return view.getRank();
+  if (auto s = dyn_cast<ShapedType>(t))
+    return s.getRank();
+  if (auto tile = dyn_cast<pto::TileBufType>(t))
+    return tile.getRank();
+  if (auto view = dyn_cast<pto::PartitionTensorViewType>(t))
+    return view.getRank();
   return -1;
 }
 
-static LogicalResult verifyMatmulLike(Operation *op, Type aTy, Type bTy, Type dstTy, bool checkRank = true) {
+static LogicalResult verifyMatmulLike(Operation *op, Type aTy, Type bTy,
+                                      Type dstTy, bool checkRank = true) {
   // 1. 检查类型 (ShapedType 或 Tile 类型)
-  bool aValid = isa<ShapedType, pto::TileBufType, pto::PartitionTensorViewType>(aTy);
-  bool bValid = isa<ShapedType, pto::TileBufType, pto::PartitionTensorViewType>(bTy);
-  bool dValid = isa<ShapedType, pto::TileBufType, pto::PartitionTensorViewType>(dstTy);
+  bool aValid =
+      isa<ShapedType, pto::TileBufType, pto::PartitionTensorViewType>(aTy);
+  bool bValid =
+      isa<ShapedType, pto::TileBufType, pto::PartitionTensorViewType>(bTy);
+  bool dValid =
+      isa<ShapedType, pto::TileBufType, pto::PartitionTensorViewType>(dstTy);
 
   if (!aValid || !bValid || !dValid)
-    return op->emitOpError("expects inputs/outputs to be shaped types or PTO tile types");
+    return op->emitOpError(
+        "expects inputs/outputs to be shaped types or PTO tile types");
 
   if (checkRank) {
     int64_t aRank = getRankHelper(aTy);
@@ -2071,19 +4148,6 @@ static LogicalResult verifyMatmulLike(Operation *op, Type aTy, Type bTy, Type ds
 
   return success();
 }
-// ---- GetValDpsOp ----
-LogicalResult GetValDpsOp::verify() {
-  auto memTy = dyn_cast<MemRefType>(getSrc().getType());
-  if (!memTy)
-    return emitOpError("expects src to be a tilebuf type");
-
-  // Optional: if dst is a scalar type, require it matches tilebuf element type.
-  Type elemTy = memTy.getElementType();
-  if (getDst().getType() != elemTy)
-    return emitOpError("expects dst type to match src element type");
-
-  return success();
-}
 
 // ---- LoadScalarOp ----
 LogicalResult LoadScalarOp::verify() {
@@ -2094,7 +4158,8 @@ LogicalResult LoadScalarOp::verify() {
   } else if (auto memTy = dyn_cast<MemRefType>(ptrTy)) {
     elemTy = memTy.getElementType();
     if (!isGmAddressSpaceAttr(memTy.getMemorySpace()))
-      return emitOpError() << "scalar load only supports GM address space pointers";
+      return emitOpError()
+             << "scalar load only supports GM address space pointers";
   } else {
     return emitOpError("expects ptr to be !pto.ptr or memref type");
   }
@@ -2113,7 +4178,8 @@ LogicalResult StoreScalarOp::verify() {
   } else if (auto memTy = dyn_cast<MemRefType>(ptrTy)) {
     elemTy = memTy.getElementType();
     if (!isGmAddressSpaceAttr(memTy.getMemorySpace()))
-      return emitOpError() << "scalar store only supports GM address space pointers";
+      return emitOpError()
+             << "scalar store only supports GM address space pointers";
   } else {
     return emitOpError("expects ptr to be !pto.ptr or memref type");
   }
@@ -2125,14 +4191,28 @@ LogicalResult StoreScalarOp::verify() {
 }
 
 // ---- GetBufOp / RlsBufOp ----
-static LogicalResult verifyBufSyncOp(Operation *op, PipeAttr pipeAttr,
-                                     IntegerAttr bufIdAttr, IntegerAttr modeAttr) {
-  if (!pipeAttr)
-    return op->emitOpError("expects 'pipe' attribute");
+static LogicalResult verifyBufSyncOp(Operation *op, Attribute opTypeAttr,
+                                     IntegerAttr bufIdAttr,
+                                     IntegerAttr modeAttr) {
+  if (!opTypeAttr)
+    return op->emitOpError("expects 'op_type' attribute");
 
-  pto::PIPE pipe = pipeAttr.getPipe();
-  if (pipe == pto::PIPE::PIPE_ALL || pipe == pto::PIPE::PIPE_UNASSIGNED)
-    return op->emitOpError("expects 'pipe' to be a concrete pipe, not PIPE_ALL/PIPE_UNASSIGNED");
+  pto::PIPE pipe = pto::PIPE::PIPE_UNASSIGNED;
+  if (auto pipeAttr = dyn_cast<PipeAttr>(opTypeAttr)) {
+    pipe = pipeAttr.getPipe();
+  } else {
+    auto opTypeOr = parseSyncOpTypeLikeAttr(opTypeAttr);
+    if (failed(opTypeOr)) {
+      auto diag = op->emitOpError(
+          "expects 'op_type' to be pipe_event_type/sync_op_type/pipe, got ");
+      diag << opTypeAttr;
+      return failure();
+    }
+    pipe = mapSyncOpTypeToPipe(*opTypeOr);
+  }
+  if (!isConcreteSyncPipe(pipe))
+    return op->emitOpError("expects 'op_type' to map to a concrete pipe, not "
+                           "PIPE_ALL/PIPE_UNASSIGNED");
 
   if (!bufIdAttr)
     return op->emitOpError("expects 'buf_id' attribute");
@@ -2150,38 +4230,369 @@ static LogicalResult verifyBufSyncOp(Operation *op, PipeAttr pipeAttr,
 }
 
 LogicalResult GetBufOp::verify() {
-  return verifyBufSyncOp(getOperation(), getPipe(), getBufIdAttr(),
+  return verifyBufSyncOp(getOperation(), getOpTypeAttr(), getBufIdAttr(),
                          getModeAttr());
 }
 
 LogicalResult RlsBufOp::verify() {
-  return verifyBufSyncOp(getOperation(), getPipe(), getBufIdAttr(),
+  return verifyBufSyncOp(getOperation(), getOpTypeAttr(), getBufIdAttr(),
                          getModeAttr());
 }
-// ---- TOp ----
-LogicalResult TGemvBiasOp::verify() {
-  if (getPTOTypeRank(getA().getType()) == -1 ||
-      getPTOTypeRank(getB().getType()) == -1 ||
-      getPTOTypeRank(getBias().getType()) == -1 ||
-      getPTOTypeRank(getDst().getType()) == -1)
-    return emitOpError("a/b/bias/dst must be PTO shaped-like types");
+
+static ParseResult parseQuotedPipeToken(OpAsmParser &parser, PipeAttr &attr) {
+  std::string pipeName;
+  auto loc = parser.getCurrentLocation();
+  if (failed(parser.parseString(&pipeName)))
+    return failure();
+  auto pipe = symbolizePIPE(pipeName);
+  if (!pipe)
+    return parser.emitError(loc) << "invalid pipe token: " << pipeName;
+  attr = PipeAttr::get(parser.getContext(), *pipe);
   return success();
 }
 
+static ParseResult parseQuotedEventToken(OpAsmParser &parser, EventAttr &attr) {
+  std::string eventName;
+  auto loc = parser.getCurrentLocation();
+  if (failed(parser.parseString(&eventName)))
+    return failure();
+  auto event = symbolizeEVENT(eventName);
+  if (!event)
+    return parser.emitError(loc) << "invalid event token: " << eventName;
+  attr = EventAttr::get(parser.getContext(), *event);
+  return success();
+}
+
+static ParseResult parseLegacyOrAttrPipe(OpAsmParser &parser, PipeAttr &attr) {
+  auto loc = parser.getCurrentLocation();
+  std::string token;
+  if (succeeded(parser.parseOptionalString(&token))) {
+    auto pipe = symbolizePIPE(token);
+    if (!pipe)
+      return parser.emitError(loc) << "invalid pipe token: " << token;
+    attr = PipeAttr::get(parser.getContext(), *pipe);
+    return success();
+  }
+
+  if (succeeded(parser.parseOptionalLess())) {
+    StringRef keyword;
+    if (parser.parseKeyword(&keyword) || parser.parseGreater())
+      return failure();
+    auto pipe = symbolizePIPE(keyword);
+    if (!pipe)
+      return parser.emitError(loc) << "invalid pipe token: " << keyword;
+    attr = PipeAttr::get(parser.getContext(), *pipe);
+    return success();
+  }
+
+  Attribute parsed;
+  if (failed(parser.parseAttribute(parsed)))
+    return failure();
+  auto pipeAttr = dyn_cast<PipeAttr>(parsed);
+  if (!pipeAttr)
+    return parser.emitError(loc, "expected pipe attribute");
+  attr = pipeAttr;
+  return success();
+}
+
+static ParseResult parseLegacyOrAttrEvent(OpAsmParser &parser, EventAttr &attr) {
+  auto loc = parser.getCurrentLocation();
+  std::string token;
+  if (succeeded(parser.parseOptionalString(&token))) {
+    auto event = symbolizeEVENT(token);
+    if (!event)
+      return parser.emitError(loc) << "invalid event token: " << token;
+    attr = EventAttr::get(parser.getContext(), *event);
+    return success();
+  }
+
+  if (succeeded(parser.parseOptionalLess())) {
+    StringRef keyword;
+    if (parser.parseKeyword(&keyword) || parser.parseGreater())
+      return failure();
+    auto event = symbolizeEVENT(keyword);
+    if (!event)
+      return parser.emitError(loc) << "invalid event token: " << keyword;
+    attr = EventAttr::get(parser.getContext(), *event);
+    return success();
+  }
+
+  Attribute parsed;
+  if (failed(parser.parseAttribute(parsed)))
+    return failure();
+  auto eventAttr = dyn_cast<EventAttr>(parsed);
+  if (!eventAttr)
+    return parser.emitError(loc, "expected event attribute");
+  attr = eventAttr;
+  return success();
+}
+
+static ParseResult parseI32LiteralAttr(OpAsmParser &parser, IntegerAttr &attr) {
+  auto loc = parser.getCurrentLocation();
+  int64_t value = 0;
+  if (failed(parser.parseInteger(value)))
+    return failure();
+  if (value < std::numeric_limits<int32_t>::min() ||
+      value > std::numeric_limits<int32_t>::max())
+    return parser.emitError(loc, "expected 32-bit integer literal");
+  attr = IntegerAttr::get(IntegerType::get(parser.getContext(), 32), value);
+  return success();
+}
+
+static void printLegacySyncTriplet(OpAsmPrinter &p, PipeAttr srcPipe,
+                                   PipeAttr dstPipe, EventAttr eventId,
+                                   ArrayRef<NamedAttribute> attrs) {
+  p << "[\"" << stringifyPIPE(srcPipe.getPipe()) << "\", \""
+    << stringifyPIPE(dstPipe.getPipe()) << "\", \""
+    << stringifyEVENT(eventId.getEvent()) << "\"]";
+  p.printOptionalAttrDict(attrs, {"src_pipe", "dst_pipe", "event_id"});
+}
+
+ParseResult SetFlagOp::parse(OpAsmParser &parser, OperationState &result) {
+  PipeAttr srcPipe;
+  PipeAttr dstPipe;
+  EventAttr eventId;
+  if (parser.parseLSquare() || parseLegacyOrAttrPipe(parser, srcPipe) ||
+      parser.parseComma() || parseLegacyOrAttrPipe(parser, dstPipe) ||
+      parser.parseComma() || parseLegacyOrAttrEvent(parser, eventId) ||
+      parser.parseRSquare())
+    return failure();
+  if (parser.parseOptionalAttrDict(result.attributes))
+    return failure();
+  result.addAttribute("src_pipe", srcPipe);
+  result.addAttribute("dst_pipe", dstPipe);
+  result.addAttribute("event_id", eventId);
+  return success();
+}
+
+void SetFlagOp::print(OpAsmPrinter &p) {
+  printLegacySyncTriplet(p, getSrcPipe(), getDstPipe(), getEventId(),
+                         (*this)->getAttrs());
+}
+
+ParseResult WaitFlagOp::parse(OpAsmParser &parser, OperationState &result) {
+  PipeAttr srcPipe;
+  PipeAttr dstPipe;
+  EventAttr eventId;
+  if (parser.parseLSquare() || parseLegacyOrAttrPipe(parser, srcPipe) ||
+      parser.parseComma() || parseLegacyOrAttrPipe(parser, dstPipe) ||
+      parser.parseComma() || parseLegacyOrAttrEvent(parser, eventId) ||
+      parser.parseRSquare())
+    return failure();
+  if (parser.parseOptionalAttrDict(result.attributes))
+    return failure();
+  result.addAttribute("src_pipe", srcPipe);
+  result.addAttribute("dst_pipe", dstPipe);
+  result.addAttribute("event_id", eventId);
+  return success();
+}
+
+void WaitFlagOp::print(OpAsmPrinter &p) {
+  printLegacySyncTriplet(p, getSrcPipe(), getDstPipe(), getEventId(),
+                         (*this)->getAttrs());
+}
+
+static ParseResult parseLegacyOrAttrOpType(OpAsmParser &parser,
+                                           Attribute &opTypeAttr) {
+  auto loc = parser.getCurrentLocation();
+  std::string token;
+  if (succeeded(parser.parseOptionalString(&token))) {
+    if (auto pipe = symbolizePIPE(token)) {
+      opTypeAttr = PipeAttr::get(parser.getContext(), *pipe);
+      return success();
+    }
+    if (auto opType = symbolizeSyncOpType(token)) {
+      opTypeAttr = PipeEventTypeAttr::get(parser.getContext(), *opType);
+      return success();
+    }
+    return parser.emitError(loc) << "invalid get_buf/rls_buf token: " << token;
+  }
+
+  if (succeeded(parser.parseOptionalLSquare())) {
+    if (failed(parser.parseAttribute(opTypeAttr)))
+      return failure();
+    return success();
+  }
+
+  if (failed(parser.parseAttribute(opTypeAttr)))
+    return failure();
+  return success();
+}
+
+static ParseResult parseBufSyncOp(OpAsmParser &parser, OperationState &result) {
+  Attribute opTypeAttr;
+  IntegerAttr bufIdAttr;
+  IntegerAttr modeAttr;
+
+  auto loc = parser.getCurrentLocation();
+  std::string token;
+  if (succeeded(parser.parseOptionalString(&token))) {
+    if (auto pipe = symbolizePIPE(token))
+      opTypeAttr = PipeAttr::get(parser.getContext(), *pipe);
+    else if (auto opType = symbolizeSyncOpType(token))
+      opTypeAttr = PipeEventTypeAttr::get(parser.getContext(), *opType);
+    else
+      return parser.emitError(loc) << "invalid get_buf/rls_buf token: " << token;
+
+    if (parser.parseComma() || parseI32LiteralAttr(parser, bufIdAttr))
+      return failure();
+    if (succeeded(parser.parseOptionalComma())) {
+      if (parseI32LiteralAttr(parser, modeAttr))
+        return failure();
+    } else {
+      modeAttr = IntegerAttr::get(IntegerType::get(parser.getContext(), 32), 0);
+    }
+  } else if (succeeded(parser.parseOptionalLSquare())) {
+    if (parser.parseAttribute(opTypeAttr) || parser.parseComma() ||
+        parseI32LiteralAttr(parser, bufIdAttr))
+      return failure();
+    if (succeeded(parser.parseOptionalComma())) {
+      if (parseI32LiteralAttr(parser, modeAttr))
+        return failure();
+    } else {
+      modeAttr = IntegerAttr::get(IntegerType::get(parser.getContext(), 32), 0);
+    }
+    if (parser.parseRSquare())
+      return failure();
+  } else {
+    return parser.emitError(loc, "expected string pipe/op_type or '['");
+  }
+
+  if (parser.parseOptionalAttrDict(result.attributes))
+    return failure();
+  result.addAttribute("op_type", opTypeAttr);
+  result.addAttribute("buf_id", bufIdAttr);
+  result.addAttribute("mode", modeAttr);
+  return success();
+}
+
+static void printBufSyncOp(OpAsmPrinter &p, Attribute opTypeAttr,
+                           IntegerAttr bufIdAttr, IntegerAttr modeAttr,
+                           ArrayRef<NamedAttribute> attrs) {
+  if (auto pipeAttr = dyn_cast<PipeAttr>(opTypeAttr)) {
+    p << " \"" << stringifyPIPE(pipeAttr.getPipe()) << "\", "
+      << bufIdAttr.getInt() << ", " << modeAttr.getInt();
+  } else if (auto pipeEventType = dyn_cast<PipeEventTypeAttr>(opTypeAttr)) {
+    auto pipe = mapSyncOpTypeToPipe(pipeEventType.getOpType());
+    if (isConcreteSyncPipe(pipe)) {
+      p << " \"" << stringifyPIPE(pipe) << "\", " << bufIdAttr.getInt()
+        << ", " << modeAttr.getInt();
+    } else {
+      p << "[" << opTypeAttr << ", " << bufIdAttr.getInt() << ", "
+        << modeAttr.getInt() << "]";
+    }
+  } else if (auto syncOpType = dyn_cast<SyncOpTypeAttr>(opTypeAttr)) {
+    auto pipe = mapSyncOpTypeToPipe(syncOpType.getOpType());
+    if (isConcreteSyncPipe(pipe)) {
+      p << " \"" << stringifyPIPE(pipe) << "\", " << bufIdAttr.getInt()
+        << ", " << modeAttr.getInt();
+    } else {
+      p << "[" << opTypeAttr << ", " << bufIdAttr.getInt() << ", "
+        << modeAttr.getInt() << "]";
+    }
+  } else {
+    p << "[" << opTypeAttr << ", " << bufIdAttr.getInt() << ", "
+      << modeAttr.getInt() << "]";
+  }
+  p.printOptionalAttrDict(attrs, {"op_type", "buf_id", "mode"});
+}
+
+ParseResult GetBufOp::parse(OpAsmParser &parser, OperationState &result) {
+  return parseBufSyncOp(parser, result);
+}
+
+void GetBufOp::print(OpAsmPrinter &p) {
+  printBufSyncOp(p, getOpTypeAttr(), getBufIdAttr(), getModeAttr(),
+                 (*this)->getAttrs());
+}
+
+ParseResult RlsBufOp::parse(OpAsmParser &parser, OperationState &result) {
+  return parseBufSyncOp(parser, result);
+}
+
+void RlsBufOp::print(OpAsmPrinter &p) {
+  printBufSyncOp(p, getOpTypeAttr(), getBufIdAttr(), getModeAttr(),
+                 (*this)->getAttrs());
+}
+// ---- TOp ----
+LogicalResult TGemvBiasOp::verify() {
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    if (failed(verifyGemvTileOperands(*this, getA().getType(), getB().getType(),
+                                      getDst().getType())) ||
+        failed(
+            verifyMatBiasTile(*this, getBias().getType(), getDst().getType())))
+      return failure();
+    if (failed(verifyMatmulTypeTriple(*this, getElemTy(getA().getType()),
+                                      getElemTy(getB().getType()),
+                                      getElemTy(getDst().getType()))))
+      return failure();
+    return verifyMatmulLike(*this, getA().getType(), getB().getType(),
+                            getDst().getType());
+  };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyA2A3(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
+}
+
 LogicalResult TMatmulBiasOp::verify() {
-  return verifyMatmulLike(*this, getA().getType(), getB().getType(), getDst().getType());
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    if (failed(verifyMatTileOperands(*this, getA().getType(), getB().getType(),
+                                     getDst().getType())) ||
+        failed(
+            verifyMatBiasTile(*this, getBias().getType(), getDst().getType())))
+      return failure();
+    if (failed(verifyMatmulTypeTriple(*this, getElemTy(getA().getType()),
+                                      getElemTy(getB().getType()),
+                                      getElemTy(getDst().getType()))))
+      return failure();
+    return verifyMatmulLike(*this, getA().getType(), getB().getType(),
+                            getDst().getType());
+  };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyA2A3(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
+
 LogicalResult TMatmulMxOp::verify() {
-  return verifyMatmulLike(*this, getA().getType(), getB().getType(), getDst().getType());
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    if (failed(verifyTileBufCommon(*this, getAScale().getType(), "a_scale")) ||
+        failed(verifyTileBufCommon(*this, getBScale().getType(), "b_scale")))
+      return failure();
+    return verifyMatmulLike(*this, getA().getType(), getB().getType(),
+                            getDst().getType());
+  };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyA2A3(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
+
 LogicalResult TMatmulMxAccOp::verify() {
-  return verifyMatmulLike(*this, getA().getType(), getB().getType(), getDst().getType());
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    if (failed(verifyAccTileCommon(*this, getCIn().getType(), "c_in")) ||
+        failed(verifyTileBufCommon(*this, getAScale().getType(), "a_scale")) ||
+        failed(verifyTileBufCommon(*this, getBScale().getType(), "b_scale")))
+      return failure();
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyA2A3(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 LogicalResult TMatmulMxBiasOp::verify() {
-  return verifyMatmulLike(*this, getA().getType(), getB().getType(), getDst().getType());
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    if (failed(verifyTileBufCommon(*this, getAScale().getType(), "a_scale")) ||
+        failed(verifyTileBufCommon(*this, getBScale().getType(), "b_scale")) ||
+        failed(verifyMatTileOperands(*this, getA().getType(), getB().getType(),
+                                     getDst().getType())) ||
+        failed(verifyMatBiasTile(*this, getBias().getType(), getDst().getType(),
+                                 /*requireFloatBias=*/true)))
+      return failure();
+    return verifyMatmulLike(*this, getA().getType(), getB().getType(),
+                            getDst().getType());
+  };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyA2A3(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 // ---- TSetValOp ----
 LogicalResult TSetValOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   // dst can be tile/tensor/tilebuf (PTODpsType). Keep checks minimal.
   if (auto shaped = dyn_cast<ShapedType>(getDst().getType())) {
     if (shaped.getElementType() != getVal().getType())
@@ -2191,19 +4602,39 @@ LogicalResult TSetValOp::verify() {
 }
 // ---- TGetValOp ----
 LogicalResult TGetValOp::verify() {
-  if (auto shaped = dyn_cast<ShapedType>(getSrc().getType())) {
-    if (shaped.getElementType() != getDst().getType())
-      return emitOpError("expects dst type to match src element type");
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
+  Type srcTy = getSrc().getType();
+  if (!srcTy.isa<pto::TileBufType, MemRefType>())
+    return emitOpError("expects src to be tile_buf or memref type");
+
+  // Memory space must be vec (Ascend does not support getval from MAT etc.).
+  Attribute memSpace = isa<pto::TileBufType>(srcTy)
+                           ? cast<pto::TileBufType>(srcTy).getMemorySpace()
+                           : cast<MemRefType>(srcTy).getMemorySpace();
+  auto addrSpaceAttr = dyn_cast_or_null<pto::AddressSpaceAttr>(memSpace);
+  if (!addrSpaceAttr ||
+      addrSpaceAttr.getAddressSpace() != pto::AddressSpace::VEC) {
+    if (addrSpaceAttr &&
+        addrSpaceAttr.getAddressSpace() == pto::AddressSpace::MAT)
+      return emitOpError("Ascend hardware does not support reading from Mat "
+                         "tile_buf to Scalar unit");
+    return emitOpError("expects src memory space to be vec");
   }
+
+  if (getElemTy(srcTy) != getDst().getType())
+    return emitOpError("expects dst type to match src element type");
   return success();
 }
 
 // ---- MScatterOp ----
 LogicalResult MScatterOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   int64_t srcrank = getPTOTypeRank(getSrc().getType());
   int64_t memrank = getPTOTypeRank(getMem().getType());
   int64_t idxrank = getPTOTypeRank(getIdx().getType());
-  
+
   if (memrank == -1 || idxrank == -1 || srcrank == -1) {
     return emitOpError("src, idx, mem does not support PTO type");
   }
@@ -2212,6 +4643,8 @@ LogicalResult MScatterOp::verify() {
 
 // ---- MGatherOp ----
 LogicalResult MGatherOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   int64_t memrank = getPTOTypeRank(getMem().getType());
   int64_t idxrank = getPTOTypeRank(getIdx().getType());
   int64_t dstrank = getPTOTypeRank(getDst().getType());
@@ -2222,42 +4655,45 @@ LogicalResult MGatherOp::verify() {
 
   return success();
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (custom parse/print/verify for TMrgSort op - same syntax as mrgsort_dps)
-//===----------------------------------------------------------------------===//
 
 void mlir::pto::TMrgSortOp::print(OpAsmPrinter &p) {
   if (isFormat1()) {
-    p << " ins(" << getSrc() << ", " << getBlockLen() << " : " << getSrc().getType()
-      << ", " << getBlockLen().getType() << ") outs(" << getDst() << " : "
-      << getDst().getType() << ")";
+    p << " ins(" << getSrc() << ", " << getBlockLen() << " : "
+      << getSrc().getType() << ", " << getBlockLen().getType() << ") outs("
+      << getDst() << " : " << getDst().getType() << ")";
   } else {
     assert(isFormat2());
     p << " ins(" << getSrcs()[0] << ", " << getSrcs()[1] << ", " << getSrcs()[2]
-      << ", " << getSrcs()[3] << " {exhausted = " << (getExhausted() ? "true" : "false")
-      << "} : " << getSrcs()[0].getType() << ", " << getSrcs()[1].getType() << ", "
-      << getSrcs()[2].getType() << ", " << getSrcs()[3].getType() << ") outs("
-      << getDst() << ", " << getTmp() << ", " << getExcuted() << " : " << getDst().getType() << ", "
-      << getTmp().getType() << ", " << getExcuted().getType() << ")";
+      << ", " << getSrcs()[3]
+      << " {exhausted = " << (getExhausted() ? "true" : "false")
+      << "} : " << getSrcs()[0].getType() << ", " << getSrcs()[1].getType()
+      << ", " << getSrcs()[2].getType() << ", " << getSrcs()[3].getType()
+      << ") outs(" << getDst() << ", " << getTmp() << ", " << getExcuted()
+      << " : " << getDst().getType() << ", " << getTmp().getType() << ", "
+      << getExcuted().getType() << ")";
   }
-  p.printOptionalAttrDict((*this)->getAttrs(), /*elidedAttrs=*/{"operandSegmentSizes", "exhausted"});
+  p.printOptionalAttrDict((*this)->getAttrs(),
+                          /*elidedAttrs=*/{"operandSegmentSizes", "exhausted"});
 }
 
-ParseResult mlir::pto::TMrgSortOp::parse(OpAsmParser &parser, OperationState &result) {
+ParseResult mlir::pto::TMrgSortOp::parse(OpAsmParser &parser,
+                                         OperationState &result) {
   if (parser.parseKeyword("ins") || parser.parseLParen())
     return failure();
   OpAsmParser::UnresolvedOperand first, second;
-  if (parser.parseOperand(first) || parser.parseComma() || parser.parseOperand(second))
+  if (parser.parseOperand(first) || parser.parseComma() ||
+      parser.parseOperand(second))
     return failure();
 
   if (parser.parseOptionalColon().succeeded()) {
     Type srcTy, blockLenTy, dstTy;
-    if (parser.parseType(srcTy) || parser.parseComma() || parser.parseType(blockLenTy) ||
-        parser.parseRParen() || parser.parseKeyword("outs") || parser.parseLParen())
+    if (parser.parseType(srcTy) || parser.parseComma() ||
+        parser.parseType(blockLenTy) || parser.parseRParen() ||
+        parser.parseKeyword("outs") || parser.parseLParen())
       return failure();
     OpAsmParser::UnresolvedOperand dstOp;
-    if (parser.parseOperand(dstOp) || parser.parseColon() || parser.parseType(dstTy) ||
-        parser.parseRParen())
+    if (parser.parseOperand(dstOp) || parser.parseColon() ||
+        parser.parseType(dstTy) || parser.parseRParen())
       return failure();
     result.addAttribute("operandSegmentSizes",
                         parser.getBuilder().getDenseI32ArrayAttr({1, 1, 1, 0}));
@@ -2274,8 +4710,8 @@ ParseResult mlir::pto::TMrgSortOp::parse(OpAsmParser &parser, OperationState &re
 
   SmallVector<OpAsmParser::UnresolvedOperand, 4> srcs = {first, second};
   OpAsmParser::UnresolvedOperand third, fourth;
-  if (parser.parseComma() || parser.parseOperand(third) || parser.parseComma() ||
-      parser.parseOperand(fourth))
+  if (parser.parseComma() || parser.parseOperand(third) ||
+      parser.parseComma() || parser.parseOperand(fourth))
     return failure();
   srcs.push_back(third);
   srcs.push_back(fourth);
@@ -2289,21 +4725,26 @@ ParseResult mlir::pto::TMrgSortOp::parse(OpAsmParser &parser, OperationState &re
     exhaustedVal = (kw == "true");
   }
   SmallVector<Type, 4> srcTypes(4);
-  if (parser.parseColon() || parser.parseType(srcTypes[0]) || parser.parseComma() ||
-      parser.parseType(srcTypes[1]) || parser.parseComma() || parser.parseType(srcTypes[2]) ||
-      parser.parseComma() || parser.parseType(srcTypes[3]) || parser.parseRParen() ||
-      parser.parseKeyword("outs") || parser.parseLParen())
+  if (parser.parseColon() || parser.parseType(srcTypes[0]) ||
+      parser.parseComma() || parser.parseType(srcTypes[1]) ||
+      parser.parseComma() || parser.parseType(srcTypes[2]) ||
+      parser.parseComma() || parser.parseType(srcTypes[3]) ||
+      parser.parseRParen() || parser.parseKeyword("outs") ||
+      parser.parseLParen())
     return failure();
   OpAsmParser::UnresolvedOperand dstOp, tmpOp, excutedOp;
   Type dstTy, tmpTy, excutedTy;
-  if (parser.parseOperand(dstOp) || parser.parseComma() || parser.parseOperand(tmpOp) ||
-      parser.parseComma() || parser.parseOperand(excutedOp) || parser.parseColon() ||
-      parser.parseType(dstTy) || parser.parseComma() || parser.parseType(tmpTy) ||
-      parser.parseComma() || parser.parseType(excutedTy) || parser.parseRParen())
+  if (parser.parseOperand(dstOp) || parser.parseComma() ||
+      parser.parseOperand(tmpOp) || parser.parseComma() ||
+      parser.parseOperand(excutedOp) || parser.parseColon() ||
+      parser.parseType(dstTy) || parser.parseComma() ||
+      parser.parseType(tmpTy) || parser.parseComma() ||
+      parser.parseType(excutedTy) || parser.parseRParen())
     return failure();
   result.addAttribute("operandSegmentSizes",
                       parser.getBuilder().getDenseI32ArrayAttr({4, 0, 2, 1}));
-  if (parser.resolveOperands(srcs, srcTypes, parser.getCurrentLocation(), result.operands) ||
+  if (parser.resolveOperands(srcs, srcTypes, parser.getCurrentLocation(),
+                             result.operands) ||
       parser.resolveOperand(dstOp, dstTy, result.operands) ||
       parser.resolveOperand(tmpOp, tmpTy, result.operands) ||
       parser.resolveOperand(excutedOp, excutedTy, result.operands))
@@ -2311,16 +4752,20 @@ ParseResult mlir::pto::TMrgSortOp::parse(OpAsmParser &parser, OperationState &re
   if (parser.parseOptionalAttrDict(result.attributes))
     return failure();
   if (!result.attributes.get("exhausted"))
-    result.addAttribute("exhausted", parser.getBuilder().getBoolAttr(exhaustedVal));
+    result.addAttribute("exhausted",
+                        parser.getBuilder().getBoolAttr(exhaustedVal));
   return success();
 }
 
 mlir::LogicalResult mlir::pto::TMrgSortOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   if (isFormat1()) {
     Type srcTy = getSrc().getType();
     Type dstTy = getDst().getType();
     if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-      return emitOpError() << "format1 expects PTO shaped-like types for src/dst";
+      return emitOpError()
+             << "format1 expects PTO shaped-like types for src/dst";
     if (getElemTy(srcTy) != getElemTy(dstTy))
       return emitOpError() << "expects src/dst to have the same element type";
     if (!getElemTy(srcTy).isF16() && !getElemTy(srcTy).isF32())
@@ -2333,11 +4778,13 @@ mlir::LogicalResult mlir::pto::TMrgSortOp::verify() {
       return emitOpError() << "expects src rows == 1";
     if (ds[0] != mlir::ShapedType::kDynamic && ds[0] != 1)
       return emitOpError() << "expects dst rows == 1";
-    if (ss[1] != mlir::ShapedType::kDynamic && ds[1] != mlir::ShapedType::kDynamic && ss[1] != ds[1])
+    if (ss[1] != mlir::ShapedType::kDynamic &&
+        ds[1] != mlir::ShapedType::kDynamic && ss[1] != ds[1])
       return emitOpError() << "expects src/dst cols to match";
     if (getBlockLen()) {
       if (auto cstOp = getBlockLen().getDefiningOp<arith::ConstantOp>()) {
-        if (auto intAttr = mlir::dyn_cast<mlir::IntegerAttr>(cstOp.getValue())) {
+        if (auto intAttr =
+                mlir::dyn_cast<mlir::IntegerAttr>(cstOp.getValue())) {
           int64_t v = intAttr.getValue().getSExtValue();
           if (v <= 0 || (v % 64) != 0)
             return emitOpError() << "expects blockLen > 0 and multiple of 64";
@@ -2349,983 +4796,2740 @@ mlir::LogicalResult mlir::pto::TMrgSortOp::verify() {
   if (isFormat2()) {
     for (Value v : getSrcs())
       if (!isPTOShapedLike(v.getType()))
-        return emitOpError() << "format2 expects PTO shaped-like type for each src";
+        return emitOpError()
+               << "format2 expects PTO shaped-like type for each src";
     if (getDsts().size() != 2u || !getExcuted())
-      return emitOpError() << "format2 expects outs(dst, tmp) and excuted=vector";
+      return emitOpError()
+             << "format2 expects outs(dst, tmp) and excuted=vector";
     Type dstTy = getDst().getType();
     Type tmpTy = getTmp().getType();
     if (!isPTOShapedLike(dstTy) || !isPTOShapedLike(tmpTy))
       return emitOpError() << "format2 outs must be PTO shaped-like (dst/tmp)";
     auto excutedTy = mlir::dyn_cast<mlir::VectorType>(getExcuted().getType());
-    if (!excutedTy || excutedTy.getRank() != 1 || excutedTy.getNumElements() != 4 ||
+    if (!excutedTy || excutedTy.getRank() != 1 ||
+        excutedTy.getNumElements() != 4 ||
         !excutedTy.getElementType().isInteger(16))
       return emitOpError() << "format2 excuted must be vector<4xi16>";
     if (getElemTy(dstTy) != getElemTy(tmpTy))
       return emitOpError() << "format2 expects dst/tmp element types to match";
     return mlir::success();
   }
-  return emitOpError() << "tmrgsort expects format1 (1 src + blockLen + 1 dst) or format2 (4 srcs, outs dst, excuted)";
+  return emitOpError() << "tmrgsort expects format1 (1 src + blockLen + 1 dst) "
+                          "or format2 (4 srcs, outs dst, excuted)";
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TMUL DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TMulOp::verify() {
-  Type src0Ty = getSrc0().getType();
-  Type src1Ty = getSrc1().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src0/src1/dst";
-
-  if (getElemTy(src0Ty) != getElemTy(src1Ty) || getElemTy(src0Ty) != getElemTy(dstTy))
-    return emitOpError() << "expects src0/src1/dst to have the same element type";
-
-  auto s0 = getShapeVec(src0Ty);
-  auto s1 = getShapeVec(src1Ty);
-  auto d = getShapeVec(dstTy);
-  if (s0.size() != 2 || s1.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src0/src1/dst to be rank-2 (tile-shaped)";
-  for (int i = 0; i < 2; ++i) {
-    if (s0[i] != mlir::ShapedType::kDynamic && d[i] != mlir::ShapedType::kDynamic && s0[i] != d[i])
-      return emitOpError() << "expects src0 shape to match dst shape";
-    if (s1[i] != mlir::ShapedType::kDynamic && d[i] != mlir::ShapedType::kDynamic && s1[i] != d[i])
-      return emitOpError() << "expects src1 shape to match dst shape";
-  }
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, src0Ty, src1Ty, "src0",
+                                             "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0",
+                                             "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, src0Ty, src1Ty, "src0",
+                                           "src1")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    Type elem = getElemTy(src0Ty);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A2/A3 tmul element type to be i32/i16/f16/f32");
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, src0Ty, src1Ty, "src0",
+                                             "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0",
+                                             "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, src0Ty, src1Ty, "src0",
+                                           "src1")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    Type elem = getElemTy(src0Ty);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A5 tmul element type to be i32/u32/i16/u16/f16/f32");
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TMULS DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TMulSOp::verify() {
-  Type srcTy = getSrc0().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src/dst";
-
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError() << "expects src/dst to have the same element type";
-
-  auto s = getShapeVec(srcTy);
-  auto d = getShapeVec(dstTy);
-  if (s.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src/dst to be rank-2 (tile-shaped)";
-  for (int i = 0; i < 2; ++i) {
-    if (s[i] != mlir::ShapedType::kDynamic && d[i] != mlir::ShapedType::kDynamic && s[i] != d[i])
-      return emitOpError() << "expects src shape to match dst shape";
-  }
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc0().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyScalarTileOp(*this, srcTy, dstTy, "src", "dst",
+                                  /*requireValidRowsEqual=*/true,
+                                  /*requireValidColsEqual=*/true)))
+      return failure();
+    Type scalarTy = getScalar().getType();
+    if (!scalarTy.isa<IntegerType, FloatType>())
+      return emitOpError("scalar must be a scalar type (integer/float)");
+    Type elem = getElemTy(srcTy);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A2/A3 tmuls element type to be i32/i16/f16/f32");
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc0().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyScalarTileOp(*this, srcTy, dstTy, "src", "dst",
+                                  /*requireValidRowsEqual=*/false,
+                                  /*requireValidColsEqual=*/true)))
+      return failure();
+    Type scalarTy = getScalar().getType();
+    if (!scalarTy.isa<IntegerType, FloatType>())
+      return emitOpError("scalar must be a scalar type (integer/float)");
+    Type elem = getElemTy(srcTy);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isInteger(8) ||
+          elem.isF16() || elem.isBF16() || elem.isF32()))
+      return emitOpError("expects A5 tmuls element type to be "
+                         "i32/u32/i16/u16/i8/u8/f16/bf16/f32");
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TSHLS/TSHRS tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TShlSOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type srcTy = getSrc().getType();
   Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src/dst";
+  if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+      failed(verifyTileBufCommon(*this, dstTy, "dst")))
+    return failure();
 
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError() << "expects src/dst to have the same element type";
-
-  auto s = getShapeVec(srcTy);
-  auto d = getShapeVec(dstTy);
-  if (s.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src/dst to be rank-2 (tile-shaped)";
-  for (int i = 0; i < 2; ++i) {
-    if (s[i] != mlir::ShapedType::kDynamic && d[i] != mlir::ShapedType::kDynamic && s[i] != d[i])
-      return emitOpError() << "expects src shape to match dst shape";
-  }
+  Type srcElem = getElemTy(srcTy);
+  Type dstElem = getElemTy(dstTy);
+  if (!srcElem || !dstElem)
+    return emitOpError() << "failed to get element type for src/dst";
+  if (srcElem != dstElem)
+    return emitOpError() << "expects src and dst to have the same element type";
+  if (!mlir::isa<IntegerType>(srcElem))
+    return emitOpError() << "expects integral element types";
+  if (auto scalarValue = getConstantIntegerValue(getScalar());
+      scalarValue && *scalarValue < 0)
+    return emitOpError("expects tshls scalar to be non-negative");
   return mlir::success();
 }
 
 mlir::LogicalResult mlir::pto::TShrSOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src/dst";
+  auto verifyCommon = [&]() -> FailureOr<Type> {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyVecTileCommon(*this, srcTy, "src")) ||
+        failed(verifyVecTileCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+      return failure();
 
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError() << "expects src/dst to have the same element type";
+    Type srcElem = getElemTy(srcTy);
+    Type dstElem = getElemTy(dstTy);
+    if (!srcElem || !dstElem) {
+      emitOpError("failed to get element type for src/dst");
+      return failure();
+    }
+    if (srcElem != dstElem) {
+      emitOpError("expects src and dst to have the same element type");
+      return failure();
+    }
+    return srcElem;
+  };
 
-  auto s = getShapeVec(srcTy);
-  auto d = getShapeVec(dstTy);
-  if (s.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src/dst to be rank-2 (tile-shaped)";
-  for (int i = 0; i < 2; ++i) {
-    if (s[i] != mlir::ShapedType::kDynamic && d[i] != mlir::ShapedType::kDynamic && s[i] != d[i])
-      return emitOpError() << "expects src shape to match dst shape";
-  }
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it || (it.getWidth() != 16 && it.getWidth() != 32))
+      return emitOpError(
+          "expects A2/A3 tshrs src and dst element type to be i16/u16/i32/u32");
+    return success();
+  };
+
+  auto verifyA5 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it ||
+        (it.getWidth() != 8 && it.getWidth() != 16 && it.getWidth() != 32))
+      return emitOpError("expects A5 tshrs src and dst element type to be "
+                         "i8/u8/i16/u16/i32/u32");
+    return success();
+  };
+
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TNEG DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TNegOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src/dst";
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyVecTileStorage(*this, srcTy, "src")) ||
+        failed(verifyVecTileStorage(*this, dstTy, "dst")))
+      return failure();
+    if (failed(
+            verifyTileBufSameShapeAndElem(*this, srcTy, dstTy, "src", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+      return failure();
 
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError() << "expects src/dst to have the same element type";
+    Type elemTy = getElemTy(srcTy);
+    if (!(elemTy.isInteger(16) || elemTy.isInteger(32) || elemTy.isF16() ||
+          elemTy.isF32()))
+      return emitOpError()
+             << "expects A2/A3 tneg element type to be i16/i32/f16/f32";
+    return success();
+  };
 
-  auto s = getShapeVec(srcTy);
-  auto d = getShapeVec(dstTy);
-  if (s.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src/dst to be rank-2 (tile-shaped)";
-  for (int i = 0; i < 2; ++i) {
-    if (s[i] != mlir::ShapedType::kDynamic && d[i] != mlir::ShapedType::kDynamic && s[i] != d[i])
-      return emitOpError() << "expects src shape to match dst shape";
-  }
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyVecTileStorage(*this, srcTy, "src")) ||
+        failed(verifyVecTileStorage(*this, dstTy, "dst")))
+      return failure();
+    if (failed(
+            verifyTileBufSameShapeAndElem(*this, srcTy, dstTy, "src", "dst")))
+      return failure();
 
-  return mlir::success();
+    auto srcValid = getValidShapeVec(srcTy);
+    auto dstValid = getValidShapeVec(dstTy);
+    if (srcValid.size() != 2 || dstValid.size() != 2)
+      return emitOpError() << "expects src and dst to have rank-2 valid_shape";
+    if (srcValid[1] != ShapedType::kDynamic &&
+        dstValid[1] != ShapedType::kDynamic && srcValid[1] != dstValid[1])
+      return emitOpError()
+             << "expects src and dst to have the same valid_shape[1]";
+
+    Type elemTy = getElemTy(srcTy);
+    if (!(elemTy.isInteger(8) || elemTy.isInteger(16) || elemTy.isInteger(32) ||
+          elemTy.isF16() || elemTy.isF32() || elemTy.isBF16()))
+      return emitOpError() << "expects A5 tneg element type to be "
+                              "i8/u8/i16/u16/i32/u32/f16/f32/bf16";
+    return success();
+  };
+
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TNOT DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TNotOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src/dst";
-
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError() << "expects src/dst to have the same element type";
-
-  auto elemTy = getElemTy(srcTy);
-  if (!mlir::isa<mlir::IntegerType>(elemTy))
-    return emitOpError() << "expects integer element type for bitwise NOT";
-
-  auto s = getShapeVec(srcTy);
-  auto d = getShapeVec(dstTy);
-  if (s.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src/dst to be rank-2 (tile-shaped)";
-  for (int i = 0; i < 2; ++i) {
-    if (s[i] != mlir::ShapedType::kDynamic && d[i] != mlir::ShapedType::kDynamic && s[i] != d[i])
-      return emitOpError() << "expects src shape to match dst shape";
-  }
-
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyVecTileCommon(*this, srcTy, "src")) ||
+        failed(verifyVecTileCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+      return failure();
+    auto elemTy = getElemTy(srcTy);
+    if (elemTy != getElemTy(dstTy))
+      return emitOpError()
+             << "expects src and dst to have the same element type";
+    if (!elemTy.isInteger(16))
+      return emitOpError() << "expects A2/A3 tnot element type to be i16/u16";
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyVecTileCommon(*this, srcTy, "src")) ||
+        failed(verifyVecTileCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+      return failure();
+    auto elemTy = getElemTy(srcTy);
+    if (elemTy != getElemTy(dstTy))
+      return emitOpError()
+             << "expects src and dst to have the same element type";
+    if (!(elemTy.isInteger(8) || elemTy.isInteger(16) || elemTy.isInteger(32)))
+      return emitOpError()
+             << "expects A5 tnot element type to be i8/u8/i16/u16/i32/u32";
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TOR DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TOrOp::verify() {
-  Type src0Ty = getSrc0().getType();
-  Type src1Ty = getSrc1().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src0/src1/dst";
+  auto verifyCommon = [&]() -> FailureOr<Type> {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
 
-  if (getElemTy(src0Ty) != getElemTy(src1Ty) ||
-      getElemTy(src0Ty) != getElemTy(dstTy))
-    return emitOpError() << "expects src0/src1/dst to have the same element type";
+    Type e0 = getElemTy(src0Ty);
+    Type e1 = getElemTy(src1Ty);
+    Type ed = getElemTy(dstTy);
+    if (!e0 || !e1 || !ed) {
+      emitOpError("failed to get element type for operands");
+      return failure();
+    }
+    if (e0 != e1 || e0 != ed) {
+      emitOpError("expects src0, src1, and dst to have the same element type");
+      return failure();
+    }
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy)) {
+      emitOpError("expects src0, src1, and dst to use row-major layout");
+      return failure();
+    }
+    if (failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src1Ty, dstTy, "src1", "dst")))
+      return failure();
+    return e0;
+  };
 
-  auto elemTy = getElemTy(src0Ty);
-  if (!mlir::isa<mlir::IntegerType>(elemTy))
-    return emitOpError() << "expects integer element type for bitwise OR";
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it || (it.getWidth() != 8 && it.getWidth() != 16))
+      return emitOpError("expects A2/A3 tor src0, src1, and dst element type "
+                         "to be i8/u8/i16/u16");
+    return success();
+  };
 
-  auto s0 = getShapeVec(src0Ty);
-  auto s1 = getShapeVec(src1Ty);
-  auto d = getShapeVec(dstTy);
-  if (s0.size() != 2 || s1.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src0/src1/dst to be rank-2 (tile-shaped)";
+  auto verifyA5 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it ||
+        (it.getWidth() != 8 && it.getWidth() != 16 && it.getWidth() != 32))
+      return emitOpError("expects A5 tor src0, src1, and dst element type to "
+                         "be i8/u8/i16/u16/i32/u32");
+    return success();
+  };
 
-  for (int i = 0; i < 2; ++i) {
-    if (s0[i] != mlir::ShapedType::kDynamic && s1[i] != mlir::ShapedType::kDynamic && s0[i] != s1[i])
-      return emitOpError() << "expects src0 shape to match src1 shape";
-    if (s0[i] != mlir::ShapedType::kDynamic && d[i]  != mlir::ShapedType::kDynamic && s0[i] != d[i])
-      return emitOpError() << "expects src0 shape to match dst shape";
-  }
-
-  return mlir::success();
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TORS DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TOrSOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src0/dst";
+  auto verifyCommon = [&]() -> FailureOr<Type> {
+    if (getSrc() == getDst()) {
+      emitOpError("expects src and dst to use different storage");
+      return failure();
+    }
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
 
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError() << "expects src0/dst to have the same element type";
+    Type srcElem = getElemTy(srcTy);
+    Type dstElem = getElemTy(dstTy);
+    if (!srcElem || !dstElem) {
+      emitOpError("failed to get element type for src/dst");
+      return failure();
+    }
+    if (srcElem != dstElem) {
+      emitOpError("expects src and dst to have the same element type");
+      return failure();
+    }
+    if (!isRowMajorTileBuf(srcTy) || !isRowMajorTileBuf(dstTy)) {
+      emitOpError("expects src and dst to use row-major layout");
+      return failure();
+    }
+    if (failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+      return failure();
+    return srcElem;
+  };
 
-  auto elemTy = getElemTy(srcTy);
-  if (!mlir::isa<mlir::IntegerType>(elemTy))
-    return emitOpError() << "expects integer element type for bitwise OR";
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it || (it.getWidth() != 8 && it.getWidth() != 16))
+      return emitOpError(
+          "expects A2/A3 tors src and dst element type to be i8/u8/i16/u16");
+    return success();
+  };
 
-  auto scalarTy = getScalar().getType();
-  auto elemITy = mlir::dyn_cast<mlir::IntegerType>(elemTy);
-  auto scalarITy = mlir::dyn_cast<mlir::IntegerType>(scalarTy);
-  if (!scalarITy)
-    return emitOpError() << "expects integer type for scalar";
+  auto verifyA5 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it ||
+        (it.getWidth() != 8 && it.getWidth() != 16 && it.getWidth() != 32))
+      return emitOpError("expects A5 tors src and dst element type to be "
+                         "i8/u8/i16/u16/i32/u32");
+    return success();
+  };
 
-  if (elemITy.getWidth() != scalarITy.getWidth())
-    return emitOpError() << "expects scalar integer width to match element integer width";
-
-  auto s = getShapeVec(srcTy);
-  auto d = getShapeVec(dstTy);
-  if (s.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src0/dst to be rank-2 (tile-shaped)";
-  for (int i = 0; i < 2; ++i) {
-    if (s[i] != mlir::ShapedType::kDynamic && d[i] != mlir::ShapedType::kDynamic && s[i] != d[i])
-      return emitOpError() << "expects src0 shape to match dst shape";
-  }
-
-  return mlir::success();
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TPARTADD DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TPartAddOp::verify() {
-  Type src0Ty = getSrc0().getType();
-  Type src1Ty = getSrc1().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src0/src1/dst";
-
-  if (getElemTy(src0Ty) != getElemTy(src1Ty) ||
-      getElemTy(src0Ty) != getElemTy(dstTy))
-    return emitOpError() << "expects src0/src1/dst to have the same element type";
-
-  auto s0 = getShapeVec(src0Ty);
-  auto s1 = getShapeVec(src1Ty);
-  auto d = getShapeVec(dstTy);
-  if (s0.size() != 2 || s1.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects src0/src1/dst to be rank-2 (tile-shaped)";
-
-  for (int i = 0; i < 2; ++i) {
-    if (s0[i] != mlir::ShapedType::kDynamic && d[i] != mlir::ShapedType::kDynamic && s0[i] != d[i])
-      return emitOpError() << "expects src0 shape to match dst shape";
-    if (s1[i] != mlir::ShapedType::kDynamic && d[i] != mlir::ShapedType::kDynamic && s1[i] != d[i])
-      return emitOpError() << "expects src1 shape to match dst shape";
-  }
-
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) ||
+        !isPTOShapedLike(dstTy))
+      return emitOpError() << "expects PTO shaped-like src0/src1/dst";
+    if (getElemTy(src0Ty) != getElemTy(src1Ty) ||
+        getElemTy(src0Ty) != getElemTy(dstTy))
+      return emitOpError()
+             << "expects src0/src1/dst to have the same element type";
+    auto s0 = getShapeVec(src0Ty);
+    auto s1 = getShapeVec(src1Ty);
+    auto d = getShapeVec(dstTy);
+    if (s0.size() != 2 || s1.size() != 2 || d.size() != 2)
+      return emitOpError()
+             << "expects src0/src1/dst to be rank-2 (tile-shaped)";
+    if (failed(verifyPartialValidPattern(*this, src0Ty, src1Ty, dstTy)))
+      return failure();
+    Type elem = getElemTy(src0Ty);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A2/A3 tpartadd element type to be i32/i16/f16/f32");
+    return mlir::success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) ||
+        !isPTOShapedLike(dstTy))
+      return emitOpError() << "expects PTO shaped-like src0/src1/dst";
+    if (getElemTy(src0Ty) != getElemTy(src1Ty) ||
+        getElemTy(src0Ty) != getElemTy(dstTy))
+      return emitOpError()
+             << "expects src0/src1/dst to have the same element type";
+    Type elem = getElemTy(src0Ty);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isInteger(8) ||
+          elem.isF16() || elem.isBF16() || elem.isF32()))
+      return emitOpError("expects A5 tpartadd element type to be "
+                         "i32/u32/i16/u16/i8/u8/f16/bf16/f32");
+    auto s0 = getShapeVec(src0Ty);
+    auto s1 = getShapeVec(src1Ty);
+    auto d = getShapeVec(dstTy);
+    if (s0.size() != 2 || s1.size() != 2 || d.size() != 2)
+      return emitOpError()
+             << "expects src0/src1/dst to be rank-2 (tile-shaped)";
+    return mlir::success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TPARTMAX DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TPartMaxOp::verify() {
-  Type t0 = getSrc0().getType();
-  Type t1 = getSrc1().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
-  Type e0 = getElemTy(t0), e1 = getElemTy(t1), ed = getElemTy(td);
-  if (!e0 || !e1 || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (e0 != e1 || e0 != ed)
-    return emitOpError("expects src0/src1/dst to have the same element type");
-  auto s0 = getShapeVec(t0), s1 = getShapeVec(t1), sd = getShapeVec(td);
-  if (s0 != s1 || s0 != sd)
-    return emitOpError("expects src0/src1/dst to have the same shape");
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
+      return emitOpError(
+          "expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
+    Type e0 = getElemTy(t0), e1 = getElemTy(t1), ed = getElemTy(td);
+    if (!e0 || !e1 || !ed)
+      return emitOpError("failed to get element type for operands");
+    if (e0 != e1 || e0 != ed)
+      return emitOpError("expects src0/src1/dst to have the same element type");
+    auto s0 = getShapeVec(t0), s1 = getShapeVec(t1), sd = getShapeVec(td);
+    if (s0 != s1 || s0 != sd)
+      return emitOpError("expects src0/src1/dst to have the same shape");
+    if (failed(verifyPartialValidPattern(*this, t0, t1, td)))
+      return failure();
+    if (!(e0.isInteger(32) || e0.isInteger(16) || e0.isF16() || e0.isF32()))
+      return emitOpError(
+          "expects A2/A3 tpartmax element type to be i32/i16/f16/f32");
+    return mlir::success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
+      return emitOpError(
+          "expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
+    Type e0 = getElemTy(t0), e1 = getElemTy(t1), ed = getElemTy(td);
+    if (!e0 || !e1 || !ed)
+      return emitOpError("failed to get element type for operands");
+    if (e0 != e1 || e0 != ed)
+      return emitOpError("expects src0/src1/dst to have the same element type");
+    if (!(e0.isInteger(32) || e0.isInteger(16) || e0.isInteger(8) ||
+          e0.isF16() || e0.isBF16() || e0.isF32()))
+      return emitOpError("expects A5 tpartmax element type to be "
+                         "i32/u32/i16/u16/i8/u8/f16/bf16/f32");
+    auto s0 = getShapeVec(t0), s1 = getShapeVec(t1), sd = getShapeVec(td);
+    if (s0 != s1 || s0 != sd)
+      return emitOpError("expects src0/src1/dst to have the same shape");
+    return mlir::success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TPARTMIN DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TPartMinOp::verify() {
-  Type t0 = getSrc0().getType();
-  Type t1 = getSrc1().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
-  Type e0 = getElemTy(t0), e1 = getElemTy(t1), ed = getElemTy(td);
-  if (!e0 || !e1 || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (e0 != e1 || e0 != ed)
-    return emitOpError("expects src0/src1/dst to have the same element type");
-  auto s0 = getShapeVec(t0), s1 = getShapeVec(t1), sd = getShapeVec(td);
-  if (s0 != s1 || s0 != sd)
-    return emitOpError("expects src0/src1/dst to have the same shape");
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
+      return emitOpError(
+          "expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
+    Type e0 = getElemTy(t0), e1 = getElemTy(t1), ed = getElemTy(td);
+    if (!e0 || !e1 || !ed)
+      return emitOpError("failed to get element type for operands");
+    if (e0 != e1 || e0 != ed)
+      return emitOpError("expects src0/src1/dst to have the same element type");
+    auto s0 = getShapeVec(t0), s1 = getShapeVec(t1), sd = getShapeVec(td);
+    if (s0 != s1 || s0 != sd)
+      return emitOpError("expects src0/src1/dst to have the same shape");
+    if (failed(verifyPartialValidPattern(*this, t0, t1, td)))
+      return failure();
+    if (!(e0.isInteger(32) || e0.isInteger(16) || e0.isF16() || e0.isF32()))
+      return emitOpError(
+          "expects A2/A3 tpartmin element type to be i32/i16/f16/f32");
+    return mlir::success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
+      return emitOpError(
+          "expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
+    Type e0 = getElemTy(t0), e1 = getElemTy(t1), ed = getElemTy(td);
+    if (!e0 || !e1 || !ed)
+      return emitOpError("failed to get element type for operands");
+    if (e0 != e1 || e0 != ed)
+      return emitOpError("expects src0/src1/dst to have the same element type");
+    if (!(e0.isInteger(32) || e0.isInteger(16) || e0.isInteger(8) ||
+          e0.isF16() || e0.isBF16() || e0.isF32()))
+      return emitOpError("expects A5 tpartmin element type to be "
+                         "i32/u32/i16/u16/i8/u8/f16/bf16/f32");
+    auto s0 = getShapeVec(t0), s1 = getShapeVec(t1), sd = getShapeVec(td);
+    if (s0 != s1 || s0 != sd)
+      return emitOpError("expects src0/src1/dst to have the same shape");
+    return mlir::success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TPRELU DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TPReluOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type t0 = getSrc0().getType();
   Type t1 = getSrc1().getType();
+  Type tt = getTmp().getType();
   Type td = getDst().getType();
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
-  Type e0 = getElemTy(t0), e1 = getElemTy(t1), ed = getElemTy(td);
-  if (!e0 || !e1 || !ed)
+  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(tt) ||
+      !isPTOShapedLike(td))
+    return emitOpError("expects src0/src1/tmp/dst to be "
+                       "memref/tensor/tile_buf/tile_view types");
+  Type e0 = getElemTy(t0), e1 = getElemTy(t1), et = getElemTy(tt),
+       ed = getElemTy(td);
+  if (!e0 || !e1 || !et || !ed)
     return emitOpError("failed to get element type for operands");
+  // TPRELU C++ API (TPreluCheck): dst/src0/src1 same type (half or float); tmp
+  // must be uint8_t.
   if (e0 != e1 || e0 != ed)
-    return emitOpError("expects src0/src1/dst to have the same element type");
-  auto s0 = getShapeVec(t0), s1 = getShapeVec(t1), sd = getShapeVec(td);
-  if (s0 != s1 || s0 != sd)
-    return emitOpError("expects src0/src1/dst to have the same shape");
+    return emitOpError(
+        "expects src0/src1/dst to have the same element type (f16 or f32)");
+  if (!e0.isa<FloatType>() || (!e0.isF16() && !e0.isF32()))
+    return emitOpError("expects src0/src1/dst element type to be f16 or f32");
+  auto intTy = et.dyn_cast<IntegerType>();
+  if (!intTy || intTy.getWidth() != 8 || !intTy.isUnsigned())
+    return emitOpError(
+        "expects tmp to have element type uint8 (unsigned 8-bit integer)");
+  auto s0 = getShapeVec(t0), s1 = getShapeVec(t1), st = getShapeVec(tt),
+       sd = getShapeVec(td);
+  if (s0 != s1 || s0 != st || s0 != sd)
+    return emitOpError("expects src0/src1/tmp/dst to have the same shape");
   return mlir::success();
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TRECIP DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TRecipOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type ts = getSrc().getType();
   Type td = getDst().getType();
-  if (!isPTOShapedLike(ts) || !isPTOShapedLike(td))
-    return emitOpError("expects src/dst to be memref/tensor/tile_buf/tile_view types");
-  Type es = getElemTy(ts), ed = getElemTy(td);
-  if (!es || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (es != ed)
-    return emitOpError("expects src/dst to have the same element type");
-  if (getShapeVec(ts) != getShapeVec(td))
-    return emitOpError("expects src/dst to have the same shape");
+  if (failed(verifyVecTileUnaryOp(*this, ts, td, "src", "dst",
+                                  /*allowBf16=*/false, /*allowInt8=*/false)))
+    return failure();
+  if (failed(verifyTileBufSameValidShape(*this, ts, td, "src", "dst")))
+    return failure();
+  Type elemTy = getElemTy(ts);
+  if (!(elemTy.isF16() || elemTy.isF32()))
+    return emitOpError() << "expects element type to be f16 or f32";
+  if (auto arch = getVerifierArchName(getOperation());
+      arch && arch->equals_insensitive("a3") && getSrc() == getDst())
+    return emitOpError(
+        "expects A3 trecip src and dst to use different storage");
   return mlir::success();
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TRELU DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TReluOp::verify() {
-  Type ts = getSrc().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(ts) || !isPTOShapedLike(td))
-    return emitOpError("expects src/dst to be memref/tensor/tile_buf/tile_view types");
-  Type es = getElemTy(ts), ed = getElemTy(td);
-  if (!es || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (es != ed)
-    return emitOpError("expects src/dst to have the same element type");
-  if (getShapeVec(ts) != getShapeVec(td))
-    return emitOpError("expects src/dst to have the same shape");
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type ts = getSrc().getType();
+    Type td = getDst().getType();
+    if (failed(verifyVecTileCommon(*this, ts, "src")) ||
+        failed(verifyVecTileCommon(*this, td, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, ts, td, "src", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, ts, td, "src", "dst")))
+      return failure();
+    Type elemTy = getElemTy(ts);
+    if (!(elemTy.isInteger(32) || elemTy.isF16() || elemTy.isF32()))
+      return emitOpError()
+             << "expects A2/A3 trelu element type to be i32/f16/f32";
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type ts = getSrc().getType();
+    Type td = getDst().getType();
+    if (failed(verifyVecTileCommon(*this, ts, "src")) ||
+        failed(verifyVecTileCommon(*this, td, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, ts, td, "src", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, ts, td, "src", "dst")))
+      return failure();
+    Type elemTy = getElemTy(ts);
+    if (!(elemTy.isInteger(32) || elemTy.isF16() || elemTy.isF32()))
+      return emitOpError() << "expects A5 trelu element type to be i32/f16/f32";
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TREM DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TRemOp::verify() {
-  Type t0 = getSrc0().getType();
-  Type t1 = getSrc1().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
-  Type e0 = getElemTy(t0), e1 = getElemTy(t1), ed = getElemTy(td);
-  if (!e0 || !e1 || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (e0 != e1 || e0 != ed)
-    return emitOpError("expects src0/src1/dst to have the same element type");
-  auto s0 = getShapeVec(t0), s1 = getShapeVec(t1), sd = getShapeVec(td);
-  if (s0 != s1 || s0 != sd)
-    return emitOpError("expects src0/src1/dst to have the same shape");
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, src0Ty, src1Ty, "src0",
+                                             "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0",
+                                             "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, src0Ty, src1Ty, "src0",
+                                           "src1")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    Type elem = getElemTy(src0Ty);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A2/A3 trem element type to be i32/i16/f16/f32");
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, src0Ty, src1Ty, "src0",
+                                             "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0",
+                                             "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, src0Ty, src1Ty, "src0",
+                                           "src1")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    Type elem = getElemTy(src0Ty);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A5 trem element type to be i32/u32/i16/u16/f16/f32");
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TREMS DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TRemSOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type ts = getSrc().getType();
   Type td = getDst().getType();
-  if (!isPTOShapedLike(ts) || !isPTOShapedLike(td))
-    return emitOpError("expects src/dst to be memref/tensor/tile_buf/tile_view types");
-  Type es = getElemTy(ts), ed = getElemTy(td);
-  if (!es || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (es != ed)
-    return emitOpError("expects src/dst to have the same element type");
-  if (getShapeVec(ts) != getShapeVec(td))
-    return emitOpError("expects src/dst to have the same shape");
+  if (failed(verifyTileBufCommon(*this, ts, "src")) ||
+      failed(verifyTileBufCommon(*this, td, "dst")))
+    return failure();
+  if (failed(verifyTileBufSameShapeAndElem(*this, ts, td, "src", "dst")))
+    return failure();
   if (!mlir::isa<mlir::FloatType>(getScalar().getType()))
     return emitOpError("expects scalar to be a float type");
   return mlir::success();
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TRESHAPE DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
+
+static std::optional<int64_t> getStaticNumElements(ArrayRef<int64_t> shape) {
+  int64_t numel = 1;
+  for (int64_t d : shape) {
+    if (d == ShapedType::kDynamic)
+      return std::nullopt;
+    if (d < 0)
+      return std::nullopt;
+    numel *= d;
+  }
+  return numel;
+}
+
+static std::optional<int64_t> getElemBytes(Type elemTy) {
+  if (!elemTy)
+    return std::nullopt;
+  if (auto ft = dyn_cast<FloatType>(elemTy)) {
+    if (ft.isF16() || ft.isBF16())
+      return 2;
+    if (ft.isF32())
+      return 4;
+    if (ft.isF64())
+      return 8;
+    return std::nullopt;
+  }
+  if (auto it = dyn_cast<IntegerType>(elemTy)) {
+    int64_t bits = it.getWidth();
+    if (bits <= 0)
+      return std::nullopt;
+    return std::max<int64_t>(1, bits / 8);
+  }
+  return std::nullopt;
+}
+
+static bool isTileBufOrMemref(Type ty) {
+  return ty.isa<MemRefType, pto::TileBufType>();
+}
+
+static constexpr llvm::StringLiteral kLoweredSetValidShapeAttrName =
+    "__pto.lowered_set_validshape";
+
+static bool isLocallyBoundTileSource(Value value) {
+  if (!value || isa<BlockArgument>(value))
+    return false;
+
+  if (isa<AllocTileOp, BindTileOp, PointerCastOp>(value.getDefiningOp()))
+    return true;
+
+  if (auto bitcast = value.getDefiningOp<BitcastOp>())
+    return isLocallyBoundTileSource(bitcast.getSrc());
+  if (auto reshape = value.getDefiningOp<TReshapeOp>())
+    return isLocallyBoundTileSource(reshape.getSrc());
+
+  return false;
+}
+
+static std::optional<int64_t> getConstIndexLike(Value v) {
+  if (auto cOp = v.getDefiningOp<arith::ConstantIndexOp>())
+    return cOp.value();
+  if (auto cInt = v.getDefiningOp<arith::ConstantIntOp>())
+    return cInt.value();
+  if (auto cOp = v.getDefiningOp<arith::ConstantOp>()) {
+    if (auto ia = dyn_cast<IntegerAttr>(cOp.getValue()))
+      return ia.getInt();
+  }
+  if (auto castOp = v.getDefiningOp<arith::IndexCastOp>())
+    return getConstIndexLike(castOp.getIn());
+  if (auto extOp = v.getDefiningOp<arith::ExtSIOp>())
+    return getConstIndexLike(extOp.getIn());
+  if (auto extOp = v.getDefiningOp<arith::ExtUIOp>())
+    return getConstIndexLike(extOp.getIn());
+  if (auto truncOp = v.getDefiningOp<arith::TruncIOp>())
+    return getConstIndexLike(truncOp.getIn());
+  return std::nullopt;
+}
+
+mlir::LogicalResult mlir::pto::SetValidShapeOp::verify() {
+  SmallVector<int64_t> shape;
+  if (auto srcTy = llvm::dyn_cast<TileBufType>(getSource().getType())) {
+    if (srcTy.getRank() != 2)
+      return emitOpError("expects rank-2 tile_buf source");
+
+    ArrayRef<int64_t> validShape = srcTy.getValidShape();
+    if (validShape.size() != 2)
+      return emitOpError("expects source validShape to be rank-2");
+    if (!srcTy.hasDynamicValid())
+      return emitOpError(
+          "expects source tile_buf to have dynamic validShape (?, ?)");
+
+    shape.assign(srcTy.getShape().begin(), srcTy.getShape().end());
+
+    if (!isLocallyBoundTileSource(getSource()))
+      return emitOpError(
+          "requires a locally bound tile source; function arguments/results "
+          "are unsupported");
+  } else if (auto srcTy = llvm::dyn_cast<MemRefType>(getSource().getType())) {
+    if (!(*this)->hasAttr(kLoweredSetValidShapeAttrName))
+      return emitOpError("expects tile_buf source; memref source is only valid "
+                         "for the internal lowered form");
+    if (srcTy.getRank() != 2)
+      return emitOpError("expects rank-2 memref source after tile lowering");
+    shape.assign(srcTy.getShape().begin(), srcTy.getShape().end());
+  } else {
+    return emitOpError("expects tile_buf source (or lowered memref source)");
+  }
+
+  auto checkDim = [&](Value operand, unsigned dimIdx,
+                      StringRef dimName) -> LogicalResult {
+    int64_t maxStatic = shape[dimIdx];
+
+    auto constVal = getConstIndexLike(operand);
+    if (!constVal)
+      return success();
+
+    if (*constVal < 0)
+      return emitOpError() << "expects " << dimName
+                           << " operand to be non-negative";
+    if (maxStatic != ShapedType::kDynamic && *constVal > maxStatic)
+      return emitOpError() << "expects " << dimName << " operand <= shape dim ("
+                           << maxStatic << ")";
+    return success();
+  };
+
+  if (failed(checkDim(getValidRow(), /*dimIdx=*/0, "row")))
+    return failure();
+  if (failed(checkDim(getValidCol(), /*dimIdx=*/1, "col")))
+    return failure();
+
+  return success();
+}
 
 mlir::LogicalResult mlir::pto::TReshapeOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type ts = getSrc().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(ts) || !isPTOShapedLike(td))
-    return emitOpError("expects src/dst to be memref/tensor/tile_buf/tile_view types");
-  return mlir::success();
+  Type tr = getResult().getType();
+  auto srcTb = dyn_cast<pto::TileBufType>(ts);
+  auto dstTb = dyn_cast<pto::TileBufType>(tr);
+  if (!srcTb || !dstTb)
+    return emitOpError("expects src/result to be !pto.tile_buf types");
+
+  if (failed(verifyTileBufCommon(*this, ts, "src")) ||
+      failed(verifyTileBufCommon(*this, tr, "dst")))
+    return failure();
+
+  if (srcTb.getMemorySpace() != dstTb.getMemorySpace())
+    return emitOpError("expects src and dst to use the same loc");
+
+  Type srcElem = srcTb.getElementType();
+  Type dstElem = dstTb.getElementType();
+  auto srcElemBytes = getElemBytes(srcElem);
+  auto dstElemBytes = getElemBytes(dstElem);
+  if (!srcElem || !dstElem || !srcElemBytes.has_value() ||
+      !dstElemBytes.has_value())
+    return emitOpError("failed to get element byte width for src/dst");
+
+  auto srcNumel = getStaticNumElements(getShapeVec(ts));
+  auto dstNumel = getStaticNumElements(getShapeVec(tr));
+  if (!srcNumel.has_value() || !dstNumel.has_value())
+    return emitOpError("expects static shapes for treshape");
+
+  if (srcElemBytes.value() * srcNumel.value() !=
+      dstElemBytes.value() * dstNumel.value())
+    return emitOpError("expects src and dst to have the same total byte size");
+
+  bool srcBoxed =
+      srcTb.getSLayoutValueI32() != static_cast<int32_t>(pto::SLayout::NoneBox);
+  bool dstBoxed =
+      dstTb.getSLayoutValueI32() != static_cast<int32_t>(pto::SLayout::NoneBox);
+  if (srcBoxed != dstBoxed)
+    return emitOpError(
+        "cannot reshape between boxed and non-boxed tile layouts");
+
+  return success();
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TROWEXPAND DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
+
+mlir::LogicalResult mlir::pto::BitcastOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
+  auto srcTy = llvm::dyn_cast<TileBufType>(getSrc().getType());
+  auto dstTy = llvm::dyn_cast<TileBufType>(getResult().getType());
+  if (!srcTy || !dstTy)
+    return emitOpError("expects tile_buf src and tile_buf result");
+
+  if (srcTy.getMemorySpace() != dstTy.getMemorySpace())
+    return emitOpError("expects src/result to have the same memorySpace");
+
+  if (srcTy.getElementType() == dstTy.getElementType())
+    return emitOpError(
+        "expects src/result to have different element types; use "
+        "pto.treshape for shape/config changes");
+
+  if (srcTy.getShape() != dstTy.getShape())
+    return emitOpError("expects src/result to have the same shape; use "
+                       "pto.treshape for shape changes");
+
+  if (srcTy.getValidShape() != dstTy.getValidShape())
+    return emitOpError("expects src/result to have the same validShape");
+
+  auto srcCfg = srcTy.getConfigAttr();
+  auto dstCfg = dstTy.getConfigAttr();
+  if (srcCfg != dstCfg)
+    return emitOpError("expects src/result to have the same tile config");
+
+  auto numel = getStaticNumElements(srcTy.getShape());
+  if (!numel.has_value())
+    return emitOpError("expects static shapes for bitcast");
+
+  auto srcBytes = getElemBytes(srcTy.getElementType());
+  auto dstBytes = getElemBytes(dstTy.getElementType());
+  if (!srcBytes.has_value() || !dstBytes.has_value())
+    return emitOpError("unsupported element type for bitcast");
+
+  int64_t srcTotalBytes = numel.value() * srcBytes.value();
+  int64_t dstTotalBytes = numel.value() * dstBytes.value();
+  if (dstTotalBytes > srcTotalBytes)
+    return emitOpError(
+        "bitcast result requires more bytes than source storage");
+
+  return success();
+}
 
 mlir::LogicalResult mlir::pto::TRowExpandOp::verify() {
-  Type ts = getSrc().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(ts) || !isPTOShapedLike(td))
-    return emitOpError("expects src/dst to be memref/tensor/tile_buf/tile_view types");
-  Type es = getElemTy(ts), ed = getElemTy(td);
-  if (!es || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (es != ed)
-    return emitOpError("expects src/dst to have the same element type");
-  return mlir::success();
+  auto verifyCommon = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyNDStyleVecTile(*this, dstTy, "dst")))
+      return failure();
+    auto srcSpace = getPTOMemorySpaceEnum(srcTy);
+    if (!srcSpace || *srcSpace != pto::AddressSpace::VEC)
+      return emitOpError("expects src to be in the vec address space");
+    if (auto srcTb = dyn_cast<pto::TileBufType>(srcTy)) {
+      if (srcTb.getSLayoutValueI32() !=
+          static_cast<int32_t>(pto::SLayout::NoneBox))
+        return emitOpError("expects src to use the none_box slayout");
+    }
+    if (getElemTy(srcTy) != getElemTy(dstTy))
+      return emitOpError("expects src and dst to have the same element type");
+    if (!isSupportedVecElemType(getElemTy(srcTy), /*allowBf16=*/true,
+                                /*allowInt8=*/true))
+      return emitOpError("expects trowexpand element type to be supported");
+    auto srcValid = getValidShapeVec(getSrc());
+    auto dstValid = getValidShapeVec(getDst());
+    if (srcValid.size() != 2 || dstValid.size() != 2)
+      return emitOpError("expects src and dst to have rank-2 valid_shape");
+    if (srcValid[0] != ShapedType::kDynamic &&
+        dstValid[0] != ShapedType::kDynamic && srcValid[0] != dstValid[0])
+      return emitOpError("expects src and dst to have the same valid_shape[0]");
+    if (srcValid[0] != ShapedType::kDynamic && srcValid[0] == 0)
+      return emitOpError("expects src valid_shape[0] to be non-zero");
+    if (srcValid[1] != ShapedType::kDynamic && srcValid[1] == 0)
+      return emitOpError("expects src valid_shape[1] to be non-zero");
+    if (dstValid[0] != ShapedType::kDynamic && dstValid[0] == 0)
+      return emitOpError("expects dst valid_shape[0] to be non-zero");
+    if (dstValid[1] != ShapedType::kDynamic && dstValid[1] == 0)
+      return emitOpError("expects dst valid_shape[1] to be non-zero");
+    return success();
+  };
+  auto verifyA2A3 = [&]() -> LogicalResult { return verifyCommon(); };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyCommon(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TROWEXPANDDIV DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
+
+ParseResult mlir::pto::TSort32Op::parse(OpAsmParser &parser,
+                                        OperationState &result) {
+  OpAsmParser::UnresolvedOperand src, dst, idx, tmp;
+  Type srcTy, dstTy, idxTy, tmpTy;
+  bool hasTmp = false;
+
+  if (parser.parseKeyword("ins") || parser.parseLParen() ||
+      parser.parseOperand(src))
+    return failure();
+  if (succeeded(parser.parseOptionalComma())) {
+    if (parser.parseOperand(tmp))
+      return failure();
+    hasTmp = true;
+  }
+  if (parser.parseColonType(srcTy))
+    return failure();
+  if (hasTmp) {
+    if (parser.parseComma() || parser.parseType(tmpTy))
+      return failure();
+  }
+  if (parser.parseRParen())
+    return failure();
+
+  if (parser.parseKeyword("outs") || parser.parseLParen() ||
+      parser.parseOperand(dst) || parser.parseComma() ||
+      parser.parseOperand(idx) || parser.parseColonType(dstTy) ||
+      parser.parseComma() || parser.parseType(idxTy) || parser.parseRParen())
+    return failure();
+  if (parser.parseOptionalAttrDict(result.attributes))
+    return failure();
+
+  if (parser.resolveOperand(src, srcTy, result.operands) ||
+      parser.resolveOperand(dst, dstTy, result.operands) ||
+      parser.resolveOperand(idx, idxTy, result.operands))
+    return failure();
+  if (hasTmp) {
+    if (parser.resolveOperand(tmp, tmpTy, result.operands))
+      return failure();
+  }
+
+  result.addAttribute(
+      "operandSegmentSizes",
+      parser.getBuilder().getDenseI32ArrayAttr({1, 1, 1, hasTmp ? 1 : 0}));
+  return success();
+}
+
+void mlir::pto::TSort32Op::print(OpAsmPrinter &p) {
+  p << " ins(" << getSrc();
+  if (getTmp()) {
+    p << ", " << getTmp();
+    p << " : " << getSrc().getType() << ", " << getTmp().getType() << ")";
+  } else {
+    p << " : " << getSrc().getType() << ")";
+  }
+  p << " outs(" << getDst() << ", " << getIdx() << " : " << getDst().getType()
+    << ", " << getIdx().getType() << ")";
+  p.printOptionalAttrDict((*this)->getAttrs(),
+                          /*elidedAttrs=*/{"operandSegmentSizes"});
+}
+
+ParseResult mlir::pto::TRowExpandDivOp::parse(OpAsmParser &parser,
+                                              OperationState &result) {
+  OpAsmParser::UnresolvedOperand src0, src1, tmp, dst;
+  Type src0Ty, src1Ty, tmpTy, dstTy;
+  bool hasTmp = false;
+
+  if (parser.parseKeyword("ins") || parser.parseLParen() ||
+      parser.parseOperand(src0) || parser.parseComma() ||
+      parser.parseOperand(src1))
+    return failure();
+  if (succeeded(parser.parseOptionalComma())) {
+    if (parser.parseOperand(tmp))
+      return failure();
+    hasTmp = true;
+  }
+  if (parser.parseColon())
+    return failure();
+  if (parser.parseType(src0Ty) || parser.parseComma() ||
+      parser.parseType(src1Ty))
+    return failure();
+  if (hasTmp) {
+    if (parser.parseComma() || parser.parseType(tmpTy))
+      return failure();
+  }
+  if (parser.parseRParen())
+    return failure();
+  if (parser.parseKeyword("outs") || parser.parseLParen() ||
+      parser.parseOperand(dst) || parser.parseColonType(dstTy) ||
+      parser.parseRParen())
+    return failure();
+  if (parser.parseOptionalAttrDict(result.attributes))
+    return failure();
+
+  if (parser.resolveOperand(src0, src0Ty, result.operands) ||
+      parser.resolveOperand(src1, src1Ty, result.operands))
+    return failure();
+  if (hasTmp) {
+    if (parser.resolveOperand(tmp, tmpTy, result.operands))
+      return failure();
+  }
+  if (parser.resolveOperand(dst, dstTy, result.operands))
+    return failure();
+
+  result.addAttribute(
+      "operandSegmentSizes",
+      parser.getBuilder().getDenseI32ArrayAttr({1, 1, hasTmp ? 1 : 0, 1}));
+  return success();
+}
+
+void mlir::pto::TRowExpandDivOp::print(OpAsmPrinter &p) {
+  p << " ins(" << getSrc0() << ", " << getSrc1();
+  if (getTmp()) {
+    p << ", " << getTmp();
+    p << " : " << getSrc0().getType() << ", " << getSrc1().getType() << ", "
+      << getTmp().getType() << ")";
+  } else {
+    p << " : " << getSrc0().getType() << ", " << getSrc1().getType() << ")";
+  }
+  p << " outs(" << getDst() << " : " << getDst().getType() << ")";
+  p.printOptionalAttrDict((*this)->getAttrs(),
+                          /*elidedAttrs=*/{"operandSegmentSizes"});
+}
+
+ParseResult mlir::pto::TRowExpandMulOp::parse(OpAsmParser &parser,
+                                              OperationState &result) {
+  OpAsmParser::UnresolvedOperand src0, src1, tmp, dst;
+  Type src0Ty, src1Ty, tmpTy, dstTy;
+  bool hasTmp = false;
+
+  if (parser.parseKeyword("ins") || parser.parseLParen() ||
+      parser.parseOperand(src0) || parser.parseComma() ||
+      parser.parseOperand(src1))
+    return failure();
+  if (succeeded(parser.parseOptionalComma())) {
+    if (parser.parseOperand(tmp))
+      return failure();
+    hasTmp = true;
+  }
+  if (parser.parseColon())
+    return failure();
+  if (parser.parseType(src0Ty) || parser.parseComma() ||
+      parser.parseType(src1Ty))
+    return failure();
+  if (hasTmp) {
+    if (parser.parseComma() || parser.parseType(tmpTy))
+      return failure();
+  }
+  if (parser.parseRParen())
+    return failure();
+  if (parser.parseKeyword("outs") || parser.parseLParen() ||
+      parser.parseOperand(dst) || parser.parseColonType(dstTy) ||
+      parser.parseRParen())
+    return failure();
+  if (parser.parseOptionalAttrDict(result.attributes))
+    return failure();
+
+  if (parser.resolveOperand(src0, src0Ty, result.operands) ||
+      parser.resolveOperand(src1, src1Ty, result.operands))
+    return failure();
+  if (hasTmp) {
+    if (parser.resolveOperand(tmp, tmpTy, result.operands))
+      return failure();
+  }
+  if (parser.resolveOperand(dst, dstTy, result.operands))
+    return failure();
+
+  result.addAttribute(
+      "operandSegmentSizes",
+      parser.getBuilder().getDenseI32ArrayAttr({1, 1, hasTmp ? 1 : 0, 1}));
+  return success();
+}
+
+void mlir::pto::TRowExpandMulOp::print(OpAsmPrinter &p) {
+  p << " ins(" << getSrc0() << ", " << getSrc1();
+  if (getTmp()) {
+    p << ", " << getTmp();
+    p << " : " << getSrc0().getType() << ", " << getSrc1().getType() << ", "
+      << getTmp().getType() << ")";
+  } else {
+    p << " : " << getSrc0().getType() << ", " << getSrc1().getType() << ")";
+  }
+  p << " outs(" << getDst() << " : " << getDst().getType() << ")";
+  p.printOptionalAttrDict((*this)->getAttrs(),
+                          /*elidedAttrs=*/{"operandSegmentSizes"});
+}
+
+ParseResult mlir::pto::TRowExpandSubOp::parse(OpAsmParser &parser,
+                                              OperationState &result) {
+  OpAsmParser::UnresolvedOperand src0, src1, tmp, dst;
+  Type src0Ty, src1Ty, tmpTy, dstTy;
+  bool hasTmp = false;
+
+  if (parser.parseKeyword("ins") || parser.parseLParen() ||
+      parser.parseOperand(src0) || parser.parseComma() ||
+      parser.parseOperand(src1))
+    return failure();
+  if (succeeded(parser.parseOptionalComma())) {
+    if (parser.parseOperand(tmp))
+      return failure();
+    hasTmp = true;
+  }
+  if (parser.parseColon())
+    return failure();
+  if (parser.parseType(src0Ty) || parser.parseComma() ||
+      parser.parseType(src1Ty))
+    return failure();
+  if (hasTmp) {
+    if (parser.parseComma() || parser.parseType(tmpTy))
+      return failure();
+  }
+  if (parser.parseRParen())
+    return failure();
+  if (parser.parseKeyword("outs") || parser.parseLParen() ||
+      parser.parseOperand(dst) || parser.parseColonType(dstTy) ||
+      parser.parseRParen())
+    return failure();
+  if (parser.parseOptionalAttrDict(result.attributes))
+    return failure();
+
+  if (parser.resolveOperand(src0, src0Ty, result.operands) ||
+      parser.resolveOperand(src1, src1Ty, result.operands))
+    return failure();
+  if (hasTmp) {
+    if (parser.resolveOperand(tmp, tmpTy, result.operands))
+      return failure();
+  }
+  if (parser.resolveOperand(dst, dstTy, result.operands))
+    return failure();
+
+  result.addAttribute(
+      "operandSegmentSizes",
+      parser.getBuilder().getDenseI32ArrayAttr({1, 1, hasTmp ? 1 : 0, 1}));
+  return success();
+}
+
+void mlir::pto::TRowExpandSubOp::print(OpAsmPrinter &p) {
+  p << " ins(" << getSrc0() << ", " << getSrc1();
+  if (getTmp()) {
+    p << ", " << getTmp();
+    p << " : " << getSrc0().getType() << ", " << getSrc1().getType() << ", "
+      << getTmp().getType() << ")";
+  } else {
+    p << " : " << getSrc0().getType() << ", " << getSrc1().getType() << ")";
+  }
+  p << " outs(" << getDst() << " : " << getDst().getType() << ")";
+  p.printOptionalAttrDict((*this)->getAttrs(),
+                          /*elidedAttrs=*/{"operandSegmentSizes"});
+}
 
 mlir::LogicalResult mlir::pto::TRowExpandDivOp::verify() {
-  Type t0 = getSrc0().getType();
-  Type t1 = getSrc1().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
-  Type e0 = getElemTy(t0), e1 = getElemTy(t1), ed = getElemTy(td);
-  if (!e0 || !e1 || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (e0 != e1 || e0 != ed)
-    return emitOpError("expects src0/src1/dst to have the same element type");
-  auto elemTy = e0.dyn_cast<mlir::FloatType>();
-  if (!elemTy || (!elemTy.isF16() && !elemTy.isF32()))
-    return emitOpError("expects element type to be f16 or f32");
-  return mlir::success();
+  auto verifyCommon = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (getTmp() &&
+        failed(verifyTileBufCommon(*this, getTmp().getType(), "tmp")))
+      return failure();
+    if (failed(
+            verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (getElemTy(src0Ty) != getElemTy(src1Ty))
+      return emitOpError("expects src0 and src1 to have the same element type");
+    if (!isRowMajorTileBuf(dstTy))
+      return emitOpError("expects dst to use row-major layout");
+    auto elemTy = getElemTy(src0Ty).dyn_cast<mlir::FloatType>();
+    if (!elemTy || (!elemTy.isF16() && !elemTy.isF32()))
+      return emitOpError("expects element type to be f16 or f32");
+    return mlir::success();
+  };
+  auto verifyA2A3 = [&]() -> LogicalResult { return verifyCommon(); };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyCommon(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TROWEXPANDMUL DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TRowExpandMulOp::verify() {
-  Type t0 = getSrc0().getType();
-  Type t1 = getSrc1().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
-  Type e0 = getElemTy(t0), e1 = getElemTy(t1), ed = getElemTy(td);
-  if (!e0 || !e1 || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (e0 != e1 || e0 != ed)
-    return emitOpError("expects src0/src1/dst to have the same element type");
-  auto ft = e0.dyn_cast<mlir::FloatType>();
-  if (!ft || (!ft.isF16() && !ft.isF32()))
-    return emitOpError("expects element type to be f16 or f32");
-  return mlir::success();
+  auto verifyCommon = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (getTmp() &&
+        failed(verifyTileBufCommon(*this, getTmp().getType(), "tmp")))
+      return failure();
+    if (failed(
+            verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (getElemTy(src0Ty) != getElemTy(src1Ty))
+      return emitOpError("expects src0 and src1 to have the same element type");
+    if (!isRowMajorTileBuf(dstTy))
+      return emitOpError("expects dst to use row-major layout");
+    auto ft = getElemTy(src0Ty).dyn_cast<mlir::FloatType>();
+    if (!ft || (!ft.isF16() && !ft.isF32()))
+      return emitOpError("expects element type to be f16 or f32");
+    return mlir::success();
+  };
+  auto verifyA2A3 = [&]() -> LogicalResult { return verifyCommon(); };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyCommon(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TROWEXPANDSUB DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TRowExpandSubOp::verify() {
-  Type t0 = getSrc0().getType();
-  Type t1 = getSrc1().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
-  Type e0 = getElemTy(t0), e1 = getElemTy(t1), ed = getElemTy(td);
-  if (!e0 || !e1 || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (e0 != e1 || e0 != ed)
-    return emitOpError("expects src0/src1/dst to have the same element type");
-  auto ft = e0.dyn_cast<mlir::FloatType>();
-  if (!ft || (!ft.isF16() && !ft.isF32()))
-    return emitOpError("expects element type to be f16 or f32");
-  return mlir::success();
+  auto verifyCommon = [&]() -> LogicalResult {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    if (getTmp() &&
+        failed(verifyTileBufCommon(*this, getTmp().getType(), "tmp")))
+      return failure();
+    if (failed(
+            verifyTileBufSameShapeAndElem(*this, src0Ty, dstTy, "src0", "dst")))
+      return failure();
+    if (getElemTy(src0Ty) != getElemTy(src1Ty))
+      return emitOpError("expects src0 and src1 to have the same element type");
+    if (!isRowMajorTileBuf(dstTy))
+      return emitOpError("expects dst to use row-major layout");
+    auto ft = getElemTy(src0Ty).dyn_cast<mlir::FloatType>();
+    if (!ft || (!ft.isF16() && !ft.isF32()))
+      return emitOpError("expects element type to be f16 or f32");
+    return mlir::success();
+  };
+  auto verifyA2A3 = [&]() -> LogicalResult { return verifyCommon(); };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyCommon(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TROWMAX DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TRowMaxOp::verify() {
-  Type ts = getSrc().getType();
-  Type tt = getTmp().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(ts) || !isPTOShapedLike(tt) || !isPTOShapedLike(td))
-    return emitOpError("expects src/tmp/dst to be memref/tensor/tile_buf/tile_view types");
-  Type es = getElemTy(ts), et = getElemTy(tt), ed = getElemTy(td);
-  if (!es || !et || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (es != et || es != ed)
-    return emitOpError("expects src/tmp/dst to have the same element type");
-  auto ft = es.dyn_cast<mlir::FloatType>();
-  if (!ft || (!ft.isF16() && !ft.isF32()))
-    return emitOpError("expects element type to be f16 or f32");
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type ts = getSrc().getType();
+    Type td = getDst().getType();
+    if (failed(verifyRowReductionSrcLayout(*this, ts, "src")) ||
+        failed(verifyRowReductionDstLayout(*this, td, "dst")))
+      return failure();
+    if (getElemTy(ts) != getElemTy(td))
+      return emitOpError("expects src and dst to have the same element type");
+    if (failed(verifyRowReductionValidRegion(*this, ts, td)))
+      return failure();
+    auto ft = getElemTy(ts).dyn_cast<mlir::FloatType>();
+    if (!ft || (!ft.isF16() && !ft.isF32()))
+      return emitOpError("expects element type to be f16 or f32");
+    return mlir::success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type ts = getSrc().getType();
+    Type td = getDst().getType();
+    if (failed(verifyRowReductionSrcLayout(*this, ts, "src")) ||
+        failed(verifyRowReductionDstLayout(*this, td, "dst")))
+      return failure();
+    if (getElemTy(ts) != getElemTy(td))
+      return emitOpError("expects src and dst to have the same element type");
+    if (failed(verifyRowReductionValidRegion(*this, ts, td)))
+      return failure();
+    auto ft = getElemTy(ts).dyn_cast<mlir::FloatType>();
+    if (!ft || (!ft.isF16() && !ft.isF32()))
+      return emitOpError("expects element type to be f16 or f32");
+    return mlir::success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TROWMIN DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TRowMinOp::verify() {
-  Type ts = getSrc().getType();
-  Type tt = getTmp().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(ts) || !isPTOShapedLike(tt) || !isPTOShapedLike(td))
-    return emitOpError("expects src/tmp/dst to be memref/tensor/tile_buf/tile_view types");
-  Type es = getElemTy(ts), et = getElemTy(tt), ed = getElemTy(td);
-  if (!es || !et || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (es != et || es != ed)
-    return emitOpError("expects src/tmp/dst to have the same element type");
-  auto ft = es.dyn_cast<mlir::FloatType>();
-  if (!ft || (!ft.isF16() && !ft.isF32()))
-    return emitOpError("expects element type to be f16 or f32");
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type ts = getSrc().getType();
+    Type tt = getTmp().getType();
+    Type td = getDst().getType();
+    if (failed(verifyRowReductionSrcLayout(*this, ts, "src")) ||
+        failed(verifyVecTileCommon(*this, tt, "tmp")) ||
+        failed(verifyRowReductionDstLayout(*this, td, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, ts, tt, "src", "tmp")) ||
+        failed(verifyTileBufSameValidShape(*this, ts, tt, "src", "tmp")))
+      return failure();
+    if (getElemTy(ts) != getElemTy(td))
+      return emitOpError("expects src and dst to have the same element type");
+    if (failed(verifyRowReductionValidRegion(*this, ts, td)))
+      return failure();
+    auto ft = getElemTy(ts).dyn_cast<mlir::FloatType>();
+    if (!ft || (!ft.isF16() && !ft.isF32()))
+      return emitOpError("expects element type to be f16 or f32");
+    return mlir::success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type ts = getSrc().getType();
+    Type tt = getTmp().getType();
+    Type td = getDst().getType();
+    if (failed(verifyRowReductionSrcLayout(*this, ts, "src")) ||
+        failed(verifyVecTileCommon(*this, tt, "tmp")) ||
+        failed(verifyRowReductionDstLayout(*this, td, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, ts, tt, "src", "tmp")) ||
+        failed(verifyTileBufSameValidShape(*this, ts, tt, "src", "tmp")))
+      return failure();
+    if (getElemTy(ts) != getElemTy(td))
+      return emitOpError("expects src and dst to have the same element type");
+    if (failed(verifyRowReductionValidRegion(*this, ts, td)))
+      return failure();
+    auto ft = getElemTy(ts).dyn_cast<mlir::FloatType>();
+    if (!ft || (!ft.isF16() && !ft.isF32()))
+      return emitOpError("expects element type to be f16 or f32");
+    return mlir::success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TROWSUM DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TRowSumOp::verify() {
-  Type ts = getSrc().getType();
-  Type tt = getTmp().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(ts) || !isPTOShapedLike(tt) || !isPTOShapedLike(td))
-    return emitOpError("expects src/tmp/dst to be memref/tensor/tile_buf/tile_view types");
-  Type es = getElemTy(ts), et = getElemTy(tt), ed = getElemTy(td);
-  if (!es || !et || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (es != et || es != ed)
-    return emitOpError("expects src/tmp/dst to have the same element type");
-  auto ft = es.dyn_cast<mlir::FloatType>();
-  if (!ft || (!ft.isF16() && !ft.isF32()))
-    return emitOpError("expects element type to be f16 or f32");
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type ts = getSrc().getType();
+    Type td = getDst().getType();
+    if (failed(verifyRowReductionSrcLayout(*this, ts, "src")) ||
+        failed(verifyRowReductionDstLayout(*this, td, "dst")))
+      return failure();
+    if (getElemTy(ts) != getElemTy(td))
+      return emitOpError("expects src and dst to have the same element type");
+    if (failed(verifyRowReductionValidRegion(*this, ts, td)))
+      return failure();
+    auto ft = getElemTy(ts).dyn_cast<mlir::FloatType>();
+    if (!ft || (!ft.isF16() && !ft.isF32()))
+      return emitOpError("expects element type to be f16 or f32");
+    return mlir::success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type ts = getSrc().getType();
+    Type td = getDst().getType();
+    if (failed(verifyRowReductionSrcLayout(*this, ts, "src")) ||
+        failed(verifyRowReductionDstLayout(*this, td, "dst")))
+      return failure();
+    if (getElemTy(ts) != getElemTy(td))
+      return emitOpError("expects src and dst to have the same element type");
+    if (failed(verifyRowReductionValidRegion(*this, ts, td)))
+      return failure();
+    auto ft = getElemTy(ts).dyn_cast<mlir::FloatType>();
+    if (!ft || (!ft.isF16() && !ft.isF32()))
+      return emitOpError("expects element type to be f16 or f32");
+    return mlir::success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TRSQRT DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TRsqrtOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type ts = getSrc().getType();
   Type td = getDst().getType();
-  if (!isPTOShapedLike(ts) || !isPTOShapedLike(td))
-    return emitOpError("expects src/dst to be memref/tensor/tile_buf/tile_view types");
-  Type es = getElemTy(ts), ed = getElemTy(td);
-  if (!es || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (es != ed)
-    return emitOpError("expects src/dst to have the same element type");
-  auto ft = es.dyn_cast<mlir::FloatType>();
+  if (failed(verifyVecTileUnaryOp(*this, ts, td, "src", "dst",
+                                  /*allowBf16=*/false, /*allowInt8=*/false)))
+    return failure();
+  if (failed(verifyTileBufSameValidShape(*this, ts, td, "src", "dst")))
+    return failure();
+  auto ft = getElemTy(ts).dyn_cast<mlir::FloatType>();
   if (!ft || (!ft.isF16() && !ft.isF32()))
     return emitOpError("expects element type to be f16 or f32");
   return mlir::success();
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TSCATTER DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TScatterOp::verify() {
-  Type ts = getSrc().getType();
-  Type ti = getIndexes().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(ts) || !isPTOShapedLike(ti) || !isPTOShapedLike(td))
-    return emitOpError("expects src/indexes/dst to be memref/tensor/tile_buf/tile_view types");
-  Type srcElem = getElemTy(ts), dstElem = getElemTy(td), idxElem = getElemTy(ti);
-  if (!srcElem || !dstElem || !idxElem)
-    return emitOpError("failed to get element type for operands");
-  if (srcElem != dstElem)
-    return emitOpError("expects src/dst to have the same element type");
-  auto isAllowedDataElem = [&](mlir::Type t) -> bool {
-    if (t.isF16() || t.isF32() || t.isBF16()) return true;
-    if (auto it = mlir::dyn_cast<mlir::IntegerType>(t))
-      return (it.getWidth() == 8 || it.getWidth() == 16 || it.getWidth() == 32);
-    return false;
+  auto verifyCommon = [&]() -> LogicalResult {
+    Type ts = getSrc().getType();
+    Type ti = getIndexes().getType();
+    Type td = getDst().getType();
+    if (failed(verifyVecTileStorage(*this, ts, "src")) ||
+        failed(verifyVecTileStorage(*this, ti, "indexes")) ||
+        failed(verifyVecTileStorage(*this, td, "dst")))
+      return failure();
+
+    Type srcElem = getElemTy(ts), dstElem = getElemTy(td),
+         idxElem = getElemTy(ti);
+    if (!srcElem || !dstElem || !idxElem)
+      return emitOpError("failed to get element type for operands");
+    if (srcElem != dstElem)
+      return emitOpError("expects src/dst to have the same element type");
+
+    auto isAllowedDataElem = [&](mlir::Type t) -> bool {
+      if (t.isF16() || t.isF32() || t.isBF16())
+        return true;
+      if (auto it = mlir::dyn_cast<mlir::IntegerType>(t))
+        return (it.getWidth() == 8 || it.getWidth() == 16 ||
+                it.getWidth() == 32);
+      return false;
+    };
+    auto isAllowedIndexElem = [&](mlir::Type t) -> bool {
+      if (auto it = mlir::dyn_cast<mlir::IntegerType>(t))
+        return (it.getWidth() == 16 || it.getWidth() == 32);
+      return false;
+    };
+    if (!isAllowedDataElem(srcElem))
+      return emitOpError("expects src/dst element type to be "
+                         "i8/u8/i16/u16/i32/u32/f16/bf16/f32");
+    if (!isAllowedIndexElem(idxElem))
+      return emitOpError("expects indexes element type to be i16/u16/i32/u32");
+
+    auto bwData = srcElem.getIntOrFloatBitWidth();
+    auto bwIdx = idxElem.getIntOrFloatBitWidth();
+    if (bwData != 8 && bwData != 16 && bwData != 32)
+      return emitOpError("unexpected src/dst element bitwidth");
+
+    unsigned dataBytes = bwData / 8;
+    unsigned idxBytes = bwIdx / 8;
+    unsigned expectedIdxBytes = (dataBytes == 1) ? 2 : dataBytes;
+    if (idxBytes != expectedIdxBytes)
+      return emitOpError(
+          "expects indexes element size to match the documented scatter rule");
+    return mlir::success();
   };
-  auto isAllowedIndexElem = [&](mlir::Type t) -> bool {
-    if (auto it = mlir::dyn_cast<mlir::IntegerType>(t))
-      return (it.getWidth() == 16 || it.getWidth() == 32);
-    return false;
-  };
-  if (!isAllowedDataElem(srcElem))
-    return emitOpError("expects src/dst element type to be i8/i16/i32/f16/bf16/f32");
-  if (!isAllowedIndexElem(idxElem))
-    return emitOpError("expects indexes element type to be i16 or i32");
-  auto bwData = srcElem.getIntOrFloatBitWidth();
-  auto bwIdx  = idxElem.getIntOrFloatBitWidth();
-  if (bwData != 8 && bwData != 16 && bwData != 32)
-    return emitOpError("unexpected src/dst element bitwidth");
-  unsigned dataBytes = bwData / 8;
-  unsigned idxBytes  = bwIdx / 8;
-  unsigned expectedIdxBytes = (dataBytes == 1) ? 2 : dataBytes;
-  if (idxBytes != expectedIdxBytes)
-    return emitOpError("expects indexes element size to match data element size");
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult { return verifyCommon(); };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyCommon(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TSEL DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TSelOp::verify() {
-  Type tm = getMask().getType();
-  Type t0 = getSrc0().getType();
-  Type t1 = getSrc1().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(tm) || !isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects mask/src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
-  Type maskElem = getElemTy(tm), srcElem = getElemTy(t0), dstElem = getElemTy(td);
-  if (!maskElem || !srcElem || !dstElem)
-    return emitOpError("failed to get element type for operands");
-  if (srcElem != dstElem)
-    return emitOpError("expects src0 and dst to have the same element type");
-  auto isAllowedElem = [&](mlir::Type t) -> bool {
-    if (t.isF16() || t.isF32() || t.isBF16()) return true;
-    if (auto it = mlir::dyn_cast<mlir::IntegerType>(t))
-      return (it.getWidth() == 8 || it.getWidth() == 16 || it.getWidth() == 32);
-    return false;
+  auto verifyCommon = [&]() -> FailureOr<Type> {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, t0, "src0")) ||
+        failed(verifyTileBufCommon(*this, t1, "src1")) ||
+        failed(verifyTileBufCommon(*this, td, "dst")))
+      return failure();
+
+    Type srcElem = getElemTy(t0);
+    Type src1Elem = getElemTy(t1);
+    Type dstElem = getElemTy(td);
+    if (!srcElem || !src1Elem || !dstElem) {
+      emitOpError("failed to get element type for operands");
+      return failure();
+    }
+    if (srcElem != src1Elem || srcElem != dstElem) {
+      emitOpError("expects src0, src1, and dst to have the same element type");
+      return failure();
+    }
+
+    if (!isRowMajorTileBuf(t0) || !isRowMajorTileBuf(t1) ||
+        !isRowMajorTileBuf(td)) {
+      emitOpError("expects src0, src1, and dst to use row-major layout");
+      return failure();
+    }
+    return srcElem;
   };
-  if (!isAllowedElem(srcElem))
-    return emitOpError("expects src0 and dst element type to be i8/i16/i32/f16/bf16/f32");
-  if (!maskElem.isInteger(8))
-    return emitOpError("expects mask element type to be i8");
-  if (getShapeVec(t0)[1] != getShapeVec(td)[1])
-    return emitOpError("expects src0 and dst cols to match");
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    FailureOr<Type> srcElem = verifyCommon();
+    if (failed(srcElem))
+      return failure();
+    Type elem = *srcElem;
+    bool ok = elem.isF16() || elem.isF32();
+    if (auto it = dyn_cast<IntegerType>(elem))
+      ok = it.getWidth() == 16 || it.getWidth() == 32;
+    if (!ok)
+      return emitOpError("expects A2/A3 tsel src0, src1, and dst element type "
+                         "to be i16/u16/i32/u32/f16/f32");
+    return success();
+  };
+
+  auto verifyA5 = [&]() -> LogicalResult {
+    FailureOr<Type> srcElem = verifyCommon();
+    if (failed(srcElem))
+      return failure();
+    Type elem = *srcElem;
+    bool ok = elem.isF16() || elem.isF32();
+    if (auto it = dyn_cast<IntegerType>(elem))
+      ok = it.getWidth() == 8 || it.getWidth() == 16 || it.getWidth() == 32;
+    if (!ok)
+      return emitOpError("expects A5 tsel src0, src1, and dst element type to "
+                         "be i8/u8/i16/u16/i32/u32/f16/f32");
+    return success();
+  };
+
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TSELS DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TSelSOp::verify() {
-  Type t0 = getSrc0().getType();
-  Type t1 = getSrc1().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
-  Type es = getElemTy(t0), ed = getElemTy(td);
-  if (!es || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (es != ed)
-    return emitOpError("expects src0 and dst to have the same element type");
-  auto isAllowedElem = [&](mlir::Type t) -> bool {
-    if (t.isF16() || t.isF32() || t.isBF16()) return true;
-    if (auto it = mlir::dyn_cast<mlir::IntegerType>(t))
-      return (it.getWidth() == 8 || it.getWidth() == 16 || it.getWidth() == 32);
-    return false;
+  // Constraints & Verification per PTO_IR_manual.md pto.tsels:
+  // - src and dst same element type; A2A3: i16/i32/f16/f32; A5:
+  // i8/i16/i32/f16/f32
+  // - src and dst row-major; src and dst same valid region
+  auto verifyCommon = [&]() -> FailureOr<Type> {
+    Type tMask = getMask().getType();
+    Type tSrc = getSrc().getType();
+    Type tTmp = getTmp().getType();
+    Type tDst = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, tMask, "mask")) ||
+        failed(verifyTileBufCommon(*this, tSrc, "src")) ||
+        failed(verifyTileBufCommon(*this, tTmp, "tmp")) ||
+        failed(verifyTileBufCommon(*this, tDst, "dst")))
+      return failure();
+    Type eMask = getElemTy(tMask), eSrc = getElemTy(tSrc);
+    Type eTmp = getElemTy(tTmp), eDst = getElemTy(tDst);
+    if (!eMask || !eSrc || !eTmp || !eDst) {
+      emitOpError("failed to get element type for operands");
+      return failure();
+    }
+    if (eMask != eDst || eSrc != eDst || eTmp != eDst)
+      return emitOpError(
+          "expects mask, src, tmp, and dst to have the same element type");
+    if (failed(
+            verifyTileBufSameValidShape(*this, tMask, tDst, "mask", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, tSrc, tDst, "src", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, tTmp, tDst, "tmp", "dst")))
+      return failure();
+    return eDst;
   };
-  if (!isAllowedElem(es))
-    return emitOpError("expects src0 and dst element type to be i8/i16/i32/f16/bf16/f32");
-  return mlir::success();
+
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    Type tMask = getMask().getType();
+    Type tSrc = getSrc().getType();
+    Type tTmp = getTmp().getType();
+    Type tDst = getDst().getType();
+    if (!isRowMajorTileBuf(tMask) || !isRowMajorTileBuf(tSrc) ||
+        !isRowMajorTileBuf(tTmp) || !isRowMajorTileBuf(tDst))
+      return emitOpError(
+          "expects mask, src, tmp, and dst to use row-major layout");
+    Type elem = *elemOr;
+    bool ok = elem.isF16() || elem.isF32();
+    if (auto it = mlir::dyn_cast<mlir::IntegerType>(elem))
+      ok = it.isSignless() && (it.getWidth() == 16 || it.getWidth() == 32);
+    if (!ok)
+      return emitOpError("expects A2/A3 tsels mask, src, and dst element type "
+                         "to be i16, i32, f16, or f32");
+    return success();
+  };
+
+  auto verifyA5 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    Type tMask = getMask().getType();
+    Type tSrc = getSrc().getType();
+    Type tTmp = getTmp().getType();
+    Type tDst = getDst().getType();
+    if (!isRowMajorTileBuf(tMask) || !isRowMajorTileBuf(tSrc) ||
+        !isRowMajorTileBuf(tTmp) || !isRowMajorTileBuf(tDst))
+      return emitOpError(
+          "expects mask, src, tmp, and dst to use row-major layout");
+    Type elem = *elemOr;
+    bool ok = elem.isF16() || elem.isF32();
+    if (auto it = mlir::dyn_cast<mlir::IntegerType>(elem))
+      ok = it.isSignless() &&
+           (it.getWidth() == 8 || it.getWidth() == 16 || it.getWidth() == 32);
+    if (!ok)
+      return emitOpError("expects A5 tsels mask, src, and dst element type to "
+                         "be i8, i16, i32, f16, or f32");
+    return success();
+  };
+
+  if (!isa<IntegerType>(getScalar().getType()))
+    return emitOpError("expects scalar to be an integer type");
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TSHL DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TShlOp::verify() {
-  Type t0 = getSrc0().getType();
-  Type t1 = getSrc1().getType();
-  Type td = getDst().getType();
-  if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td))
-    return emitOpError("expects src0/src1/dst to be memref/tensor/tile_buf/tile_view types");
-  Type e0 = getElemTy(t0), ed = getElemTy(td);
-  if (!e0 || !ed)
-    return emitOpError("failed to get element type for operands");
-  if (e0 != ed)
-    return emitOpError("expects src0 and dst to have the same element type");
-  auto isAllowedElem = [&](mlir::Type t) -> bool {
-    if (auto it = mlir::dyn_cast<mlir::IntegerType>(t))
-      return (it.getWidth() == 8 || it.getWidth() == 16 || it.getWidth() == 32);
-    return false;
+  auto verifyCommon = [&]() -> FailureOr<Type> {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, t0, "src0")) ||
+        failed(verifyTileBufCommon(*this, t1, "src1")) ||
+        failed(verifyTileBufCommon(*this, td, "dst")))
+      return failure();
+    Type e0 = getElemTy(t0);
+    Type e1 = getElemTy(t1);
+    if (!e0 || !e1) {
+      emitOpError("failed to get element type for operands");
+      return failure();
+    }
+    if (e0 != e1) {
+      emitOpError("expects src0 and src1 to have the same element type");
+      return failure();
+    }
+    if (!isRowMajorTileBuf(t0) || !isRowMajorTileBuf(t1) ||
+        !isRowMajorTileBuf(td)) {
+      emitOpError("expects src0, src1, and dst to use row-major layout");
+      return failure();
+    }
+    if (failed(verifyTileBufSameValidShape(*this, t0, td, "src0", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, t1, td, "src1", "dst")))
+      return failure();
+    return e0;
   };
-  if (!isAllowedElem(e0))
-    return emitOpError("expects src0 and dst element type to be i8/i16/i32");
-  return mlir::success();
+
+  auto verifyByArch = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it ||
+        (it.getWidth() != 8 && it.getWidth() != 16 && it.getWidth() != 32))
+      return emitOpError("expects tshl src0 and src1 element type to be "
+                         "i8/u8/i16/u16/i32/u32");
+    return success();
+  };
+
+  return dispatchVerifierByArch(getOperation(), verifyByArch, verifyByArch);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TSHR DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TShrOp::verify() {
-  Type src0Ty = getSrc0().getType();
-  Type src1Ty = getSrc1().getType();
-  Type dstTy  = getDst().getType();
-
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src0, src1, dst";
-
-  auto s0 = getShapeVec(src0Ty);
-  auto s1 = getShapeVec(src1Ty);
-  auto d  = getShapeVec(dstTy);
-  if (s0.size() != 2 || s1.size() != 2 || d.size() != 2)
-    return emitOpError() << "expects rank-2 shaped src0, src1, dst";
-
-  auto srcElem = getElemTy(src0Ty);
-  auto dstElem = getElemTy(dstTy);
-  if (srcElem != dstElem)
-    return emitOpError() << "expects src0 and dst to have the same element type";
-
-  auto isAllowedElem = [&](mlir::Type t) -> bool {
-    if (auto it = mlir::dyn_cast<mlir::IntegerType>(t)) {
-      unsigned w = it.getWidth();
-      return (w == 8 || w == 16 || w == 32);
+  auto verifyCommon = [&]() -> FailureOr<Type> {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    Type e0 = getElemTy(src0Ty);
+    Type e1 = getElemTy(src1Ty);
+    if (!e0 || !e1) {
+      emitOpError("failed to get element type for operands");
+      return failure();
     }
-    return false;
+    if (e0 != e1) {
+      emitOpError("expects src0 and src1 to have the same element type");
+      return failure();
+    }
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy)) {
+      emitOpError("expects src0, src1, and dst to use row-major layout");
+      return failure();
+    }
+    if (failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src1Ty, dstTy, "src1", "dst")))
+      return failure();
+    return e0;
   };
 
-  if (!isAllowedElem(srcElem))
-    return emitOpError() << "expects src0 and dst element type to be i8/i16/i32";
+  auto verifyByArch = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it ||
+        (it.getWidth() != 8 && it.getWidth() != 16 && it.getWidth() != 32))
+      return emitOpError("expects tshr src0 and src1 element type to be "
+                         "i8/u8/i16/u16/i32/u32");
+    return success();
+  };
 
-  return mlir::success();
+  return dispatchVerifierByArch(getOperation(), verifyByArch, verifyByArch);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TSORT32 DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TSort32Op::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type srcTy = getSrc().getType();
   Type dstTy = getDst().getType();
   Type idxTy = getIdx().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy) || !isPTOShapedLike(idxTy))
-    return emitOpError() << "expects PTO shaped-like src, dst, idx";
-
-  return mlir::success();
-}
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add verifier for TSQRT DPS/tilebuf op)
-//===----------------------------------------------------------------------===//
-
-mlir::LogicalResult mlir::pto::TSqrtOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src and dst";
+  if (failed(verifyVecTileCommon(*this, srcTy, "src")) ||
+      failed(verifyVecTileCommon(*this, dstTy, "dst")) ||
+      failed(verifyVecTileCommon(*this, idxTy, "idx")))
+    return failure();
+  if (getTmp() && failed(verifyVecTileCommon(*this, getTmp().getType(), "tmp")))
+    return failure();
 
   auto srcElem = getElemTy(srcTy);
   auto dstElem = getElemTy(dstTy);
-  if (srcElem != dstElem)
+  if (!srcElem || !dstElem || srcElem != dstElem)
     return emitOpError() << "expects src and dst to have the same element type";
+  if (!(srcElem.isF16() || srcElem.isF32()))
+    return emitOpError() << "expects src and dst element type to be f16 or f32";
 
-  if (!(mlir::isa<mlir::FloatType>(srcElem) || mlir::isa<mlir::Float16Type>(srcElem)))
-    return emitOpError() << "expects src and dst element type to be float or half";
-
+  auto idxElem = getElemTy(idxTy);
+  auto idxInt = dyn_cast<IntegerType>(idxElem);
+  if (!idxInt || idxInt.getWidth() != 32 || !idxInt.isUnsigned())
+    return emitOpError() << "expects idx element type to be u32";
   return mlir::success();
 }
 
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add TSTORE_FP DPS/tilebuf implementation)
-//===----------------------------------------------------------------------===//
+mlir::LogicalResult mlir::pto::TSqrtOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
+  Type srcTy = getSrc().getType();
+  Type dstTy = getDst().getType();
+  if (failed(verifyVecTileUnaryOp(*this, srcTy, dstTy, "src", "dst",
+                                  /*allowBf16=*/false, /*allowInt8=*/false)))
+    return failure();
+  if (failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+    return failure();
+
+  auto srcElem = getElemTy(srcTy);
+  if (!(mlir::isa<mlir::FloatType>(srcElem) ||
+        mlir::isa<mlir::Float16Type>(srcElem)))
+    return emitOpError()
+           << "expects src and dst element type to be float or half";
+
+  return mlir::success();
+}
 
 mlir::LogicalResult mlir::pto::TStoreFPOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type fpTy = getFp().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(fpTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src, fp, and dst";
+  auto shouldBypassDecoded = [&]() -> bool {
+    Value src = getSrc();
+    Value fp = getFp();
+    return isa<MemRefType>(src.getType()) || isa<MemRefType>(fp.getType()) ||
+           src.getDefiningOp<pto::BindTileOp>() ||
+           fp.getDefiningOp<pto::BindTileOp>();
+  };
 
-  auto s = getShapeVec(srcTy);
-  auto d = getShapeVec(dstTy);
-  if (s.size() != d.size())
-    return emitOpError() << "expects src and dst to have the same rank";
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError() << "expects src and dst to have the same element type";
+  auto verifyDstType = [&]() -> LogicalResult {
+    Type dstTy = getDst().getType();
+    if (!isa<MemRefType, pto::PartitionTensorViewType>(dstTy))
+      return emitOpError()
+             << "expects dst to be a memref or !pto.partition_tensor_view";
+    if (auto dstPart = dyn_cast<pto::PartitionTensorViewType>(dstTy)) {
+      for (auto [idx, dim] : llvm::enumerate(dstPart.getShape())) {
+        if (dim != ShapedType::kDynamic && dim <= 0)
+          return emitOpError()
+                 << "expects dst shape[" << idx << "] to be positive";
+      }
+    }
+    return success();
+  };
 
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type fpTy = getFp().getType();
+    if (!isa<pto::TileBufType>(srcTy))
+      return emitOpError() << "expects src to be a !pto.tile_buf";
+    if (!isa<pto::TileBufType>(fpTy))
+      return emitOpError() << "expects fp to be a !pto.tile_buf";
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, fpTy, "fp")))
+      return failure();
+    if (failed(verifyDstType()))
+      return failure();
+    auto srcSpace = getPTOMemorySpaceEnum(srcTy);
+    if (!srcSpace || *srcSpace != pto::AddressSpace::ACC)
+      return emitOpError() << "expects src to be in the acc address space";
+    auto srcElemTy = getElemTy(srcTy);
+    auto srcIntTy = dyn_cast<IntegerType>(srcElemTy);
+    if (!(srcElemTy.isF32() ||
+          (srcIntTy && srcIntTy.getWidth() == 32 &&
+           (srcIntTy.isSignless() || srcIntTy.isUnsigned()))))
+      return emitOpError()
+             << "expects src to have element type f32, i32, or u32";
+    auto srcShape = getShapeVec(srcTy);
+    if (srcShape.size() != 2)
+      return emitOpError() << "expects src to have rank 2";
+    if (srcShape[1] != ShapedType::kDynamic &&
+        (srcShape[1] < 1 || srcShape[1] > 4095))
+      return emitOpError() << "expects src.cols to be in the range [1, 4095]";
+    auto srcValid = getValidShapeVec(srcTy);
+    if (srcValid.size() != 2)
+      return emitOpError() << "expects src to have a rank-2 valid_shape";
+    if (srcValid[1] != ShapedType::kDynamic &&
+        (srcValid[1] < 1 || srcValid[1] > 4095))
+      return emitOpError()
+             << "expects src.valid_shape[1] to be in the range [1, 4095]";
+    return mlir::success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type fpTy = getFp().getType();
+    if (!isa<pto::TileBufType>(srcTy))
+      return emitOpError() << "expects src to be a !pto.tile_buf";
+    if (!isa<pto::TileBufType>(fpTy))
+      return emitOpError() << "expects fp to be a !pto.tile_buf";
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, fpTy, "fp")))
+      return failure();
+    if (failed(verifyDstType()))
+      return failure();
+    auto srcSpace = getPTOMemorySpaceEnum(srcTy);
+    if (!srcSpace || *srcSpace != pto::AddressSpace::ACC)
+      return emitOpError() << "expects src to be in the acc address space";
+    return mlir::success();
+  };
+  if (shouldBypassDecoded())
+    return success();
+  switch (getVerifierTargetArch(getOperation())) {
+  case VerifierTargetArch::A2A3:
+    return verifyA2A3();
+  case VerifierTargetArch::A5:
+    return verifyA5();
+  }
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add TSUB DPS/tilebuf implementation)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TSubOp::verify() {
-  Type src0Ty = getSrc0().getType();
-  Type src1Ty = getSrc1().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src0, src1, and dst";
-
-  auto s0 = getShapeVec(src0Ty);
-  auto d = getShapeVec(dstTy);
-  if (s0.size() != d.size() || getShapeVec(src1Ty).size() != d.size())
-    return emitOpError() << "expects all tensors to have the same rank";
-
-  auto elem = getElemTy(src0Ty);
-  if (elem != getElemTy(src1Ty) || elem != getElemTy(dstTy))
-    return emitOpError() << "expects src0, src1, and dst to have the same element type";
-
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, t0, "src0")) ||
+        failed(verifyTileBufCommon(*this, t1, "src1")) ||
+        failed(verifyTileBufCommon(*this, td, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, t0, t1, "src0", "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, t0, td, "src0", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, t0, t1, "src0", "src1")) ||
+        failed(verifyTileBufSameValidShape(*this, t0, td, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(t0) || !isRowMajorTileBuf(t1) ||
+        !isRowMajorTileBuf(td))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    Type elem = getElemTy(t0);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A2/A3 tsub element type to be i32/i16/f16/f32");
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type t0 = getSrc0().getType();
+    Type t1 = getSrc1().getType();
+    Type td = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, t0, "src0")) ||
+        failed(verifyTileBufCommon(*this, t1, "src1")) ||
+        failed(verifyTileBufCommon(*this, td, "dst")))
+      return failure();
+    if (failed(verifyTileBufSameShapeAndElem(*this, t0, t1, "src0", "src1")) ||
+        failed(verifyTileBufSameShapeAndElem(*this, t0, td, "src0", "dst")) ||
+        failed(verifyTileBufSameValidShape(*this, t0, t1, "src0", "src1")) ||
+        failed(verifyTileBufSameValidShape(*this, t0, td, "src0", "dst")))
+      return failure();
+    if (!isRowMajorTileBuf(t0) || !isRowMajorTileBuf(t1) ||
+        !isRowMajorTileBuf(td))
+      return emitOpError("expects src0, src1, and dst to use row-major layout");
+    Type elem = getElemTy(t0);
+    if (elem.isInteger(32) || elem.isInteger(16) || elem.isInteger(8) ||
+        elem.isF16() || elem.isF32())
+      return success();
+    return emitOpError(
+        "expects A5 tsub element type to be i32/u32/i16/u16/i8/u8/f16/f32");
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add TSUBC DPS/tilebuf implementation)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TSubCOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type src0Ty = getSrc0().getType();
   Type src1Ty = getSrc1().getType();
   Type src2Ty = getSrc2().getType();
   Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) || !isPTOShapedLike(src2Ty) || !isPTOShapedLike(dstTy))
+  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) ||
+      !isPTOShapedLike(src2Ty) || !isPTOShapedLike(dstTy))
     return emitOpError() << "expects PTO shaped-like src0, src1, src2, and dst";
 
   auto d = getShapeVec(dstTy);
-  if (getShapeVec(src0Ty).size() != d.size() || getShapeVec(src1Ty).size() != d.size() || getShapeVec(src2Ty).size() != d.size())
+  if (getShapeVec(src0Ty).size() != d.size() ||
+      getShapeVec(src1Ty).size() != d.size() ||
+      getShapeVec(src2Ty).size() != d.size())
     return emitOpError() << "expects all tensors to have the same rank";
-
-  auto elem = getElemTy(src0Ty);
-  if (elem != getElemTy(src1Ty) || elem != getElemTy(src2Ty) || elem != getElemTy(dstTy))
-    return emitOpError() << "expects src0, src1, src2, and dst to have the same element type";
-
   return mlir::success();
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add TSUBS DPS/tilebuf implementation)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TSubSOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src and dst";
-
-  if (getShapeVec(srcTy).size() != getShapeVec(dstTy).size())
-    return emitOpError() << "expects src and dst to have the same rank";
-
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError() << "expects src and dst to have the same element type";
-
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyScalarTileOp(*this, srcTy, dstTy, "src", "dst",
+                                  /*requireValidRowsEqual=*/true,
+                                  /*requireValidColsEqual=*/true)))
+      return failure();
+    Type scalarTy = getScalar().getType();
+    if (!scalarTy.isa<IntegerType, FloatType>())
+      return emitOpError("scalar must be a scalar type (integer/float)");
+    Type elem = getElemTy(srcTy);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isF16() ||
+          elem.isF32()))
+      return emitOpError(
+          "expects A2/A3 tsubs element type to be i32/i16/f16/f32");
+    return success();
+  };
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyScalarTileOp(*this, srcTy, dstTy, "src", "dst",
+                                  /*requireValidRowsEqual=*/false,
+                                  /*requireValidColsEqual=*/true)))
+      return failure();
+    Type scalarTy = getScalar().getType();
+    if (!scalarTy.isa<IntegerType, FloatType>())
+      return emitOpError("scalar must be a scalar type (integer/float)");
+    Type elem = getElemTy(srcTy);
+    if (!(elem.isInteger(32) || elem.isInteger(16) || elem.isInteger(8) ||
+          elem.isF16() || elem.isBF16() || elem.isF32()))
+      return emitOpError("expects A5 tsubs element type to be "
+                         "i32/u32/i16/u16/i8/u8/f16/bf16/f32");
+    return success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add TSUBSC DPS/tilebuf implementation)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TSubSCOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   Type src0Ty = getSrc0().getType();
   Type src1Ty = getSrc1().getType();
   Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) || !isPTOShapedLike(dstTy))
+  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) ||
+      !isPTOShapedLike(dstTy))
     return emitOpError() << "expects PTO shaped-like src0, src1, and dst";
 
   auto d = getShapeVec(dstTy);
-  if (getShapeVec(src0Ty).size() != d.size() || getShapeVec(src1Ty).size() != d.size())
+  if (getShapeVec(src0Ty).size() != d.size() ||
+      getShapeVec(src1Ty).size() != d.size())
     return emitOpError() << "expects src0, src1, and dst to have the same rank";
-
-  if (getElemTy(src0Ty) != getElemTy(dstTy) || getElemTy(src1Ty) != getElemTy(dstTy))
-    return emitOpError() << "expects src0, src1, and dst to have the same element type";
-
   return mlir::success();
 }
 mlir::LogicalResult mlir::pto::TTransOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type tmpTy = getTmp().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(tmpTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src/tmp/dst";
-
-  auto getElemTy = [](Type t) -> Type {
-    if (auto mr = dyn_cast<MemRefType>(t)) return mr.getElementType();
-    if (auto rt = dyn_cast<RankedTensorType>(t)) return rt.getElementType();
-    if (auto tb = dyn_cast<mlir::pto::TileBufType>(t)) return tb.getElementType();
-    if (auto tv = dyn_cast<mlir::pto::PartitionTensorViewType>(t)) return tv.getElementType();
-    return Type();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type tmpTy = getTmp().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, tmpTy, "tmp")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    Type srcElem = getElemTy(srcTy);
+    Type tmpElem = getElemTy(tmpTy);
+    Type dstElem = getElemTy(dstTy);
+    if (!srcElem || !tmpElem || !dstElem || srcElem != dstElem ||
+        srcElem != tmpElem)
+      return emitOpError()
+             << "expects src and dst to have the same element type";
+    if (auto srcTb = dyn_cast<pto::TileBufType>(srcTy)) {
+      if (srcTb.getBLayoutValueI32() !=
+          static_cast<int32_t>(pto::BLayout::RowMajor))
+        return emitOpError()
+               << "expects A2/A3 transpose src to use the row_major blayout";
+    }
+    unsigned elemBytes = srcElem.getIntOrFloatBitWidth() / 8;
+    if (elemBytes != 1 && elemBytes != 2 && elemBytes != 4)
+      return emitOpError()
+             << "expects transpose element size to be 1, 2, or 4 bytes";
+    auto isAllowedWidthType = [&](Type ty) {
+      if (elemBytes == 4)
+        return ty.isInteger(32) || ty.isF32();
+      if (elemBytes == 2)
+        return ty.isInteger(16) || ty.isF16() || ty.isBF16();
+      return ty.isInteger(8);
+    };
+    if (!isAllowedWidthType(srcElem))
+      return emitOpError() << "expects transpose element type to match the "
+                              "supported set for its width";
+    return mlir::success();
   };
-  Type srcElem = getElemTy(srcTy);
-  Type tmpElem = getElemTy(tmpTy);
-  Type dstElem = getElemTy(dstTy);
-  if (!srcElem || !tmpElem || !dstElem || srcElem != dstElem || srcElem != tmpElem)
-    return emitOpError() << "expects src and dst to have the same element type";
-
-  return mlir::success();
+  auto verifyA5 = [&]() -> LogicalResult {
+    Type srcTy = getSrc().getType();
+    Type tmpTy = getTmp().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, tmpTy, "tmp")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    Type srcElem = getElemTy(srcTy);
+    Type tmpElem = getElemTy(tmpTy);
+    Type dstElem = getElemTy(dstTy);
+    if (!srcElem || !tmpElem || !dstElem || srcElem != dstElem ||
+        srcElem != tmpElem)
+      return emitOpError()
+             << "expects src, tmp, and dst to have the same element type";
+    unsigned elemBytes = srcElem.getIntOrFloatBitWidth() / 8;
+    if (elemBytes != 1 && elemBytes != 2 && elemBytes != 4)
+      return emitOpError()
+             << "expects transpose element size to be 1, 2, or 4 bytes";
+    auto isAllowedWidthType = [&](Type ty) {
+      if (elemBytes == 4)
+        return ty.isInteger(32) || ty.isF32();
+      if (elemBytes == 2)
+        return ty.isInteger(16) || ty.isF16() || ty.isBF16();
+      return ty.isInteger(8);
+    };
+    if (!isAllowedWidthType(srcElem))
+      return emitOpError() << "expects transpose element type to match the "
+                              "supported set for its width";
+    auto checkAlignedMajor = [&](Type ty, StringRef name) -> LogicalResult {
+      auto tb = mlir::dyn_cast<pto::TileBufType>(ty);
+      if (!tb)
+        return success();
+      auto shape = getShapeVec(ty);
+      if (shape.size() != 2)
+        return success();
+      bool rowMajor = tb.getBLayoutValueI32() ==
+                      static_cast<int32_t>(pto::BLayout::RowMajor);
+      int64_t major = rowMajor ? shape[1] : shape[0];
+      if (major != ShapedType::kDynamic &&
+          (major * static_cast<int64_t>(elemBytes)) % 32 != 0)
+        return emitOpError() << "expects " << name
+                             << " major dimension times element size to be "
+                                "32-byte aligned on A5";
+      return success();
+    };
+    if (failed(checkAlignedMajor(srcTy, "src")) ||
+        failed(checkAlignedMajor(dstTy, "dst")))
+      return failure();
+    return mlir::success();
+  };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add TXOR DPS/tilebuf implementation)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TXorOp::verify() {
-  Type src0Ty = getSrc0().getType();
-  Type src1Ty = getSrc1().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src0, src1, and dst";
+  auto verifyBase = [&]() -> FailureOr<Type> {
+    Type src0Ty = getSrc0().getType();
+    Type src1Ty = getSrc1().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, src0Ty, "src0")) ||
+        failed(verifyTileBufCommon(*this, src1Ty, "src1")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
+    Type e0 = getElemTy(src0Ty);
+    Type e1 = getElemTy(src1Ty);
+    Type ed = getElemTy(dstTy);
+    if (!e0 || !e1 || !ed) {
+      emitOpError("failed to get element type for operands");
+      return failure();
+    }
+    if (e0 != e1 || e0 != ed) {
+      emitOpError("expects src0, src1, and dst to have the same element type");
+      return failure();
+    }
+    if (!isRowMajorTileBuf(src0Ty) || !isRowMajorTileBuf(src1Ty) ||
+        !isRowMajorTileBuf(dstTy)) {
+      emitOpError("expects src0, src1, and dst to use row-major layout");
+      return failure();
+    }
+    if (failed(
+            verifyTileBufSameValidShape(*this, src0Ty, dstTy, "src0", "dst")) ||
+        failed(
+            verifyTileBufSameValidShape(*this, src1Ty, dstTy, "src1", "dst")))
+      return failure();
+    return e0;
+  };
 
-  auto elem = getElemTy(src0Ty);
-  if (elem != getElemTy(src1Ty) || elem != getElemTy(dstTy))
-    return emitOpError() << "expects src0, src1, and dst to have the same element type";
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyBase();
+    if (failed(elemOr))
+      return failure();
+    Type tmpTy = getTmp().getType();
+    if (failed(verifyTileBufCommon(*this, tmpTy, "tmp")))
+      return failure();
+    Type elem = *elemOr;
+    if (getElemTy(tmpTy) != elem)
+      return emitOpError(
+          "expects tmp to have the same element type as src0, src1, and dst");
+    if (!isRowMajorTileBuf(tmpTy))
+      return emitOpError("expects tmp to use row-major layout");
+    if (failed(verifyTileBufSameValidShape(*this, tmpTy, getDst().getType(),
+                                           "tmp", "dst")))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(elem);
+    if (!it || (it.getWidth() != 8 && it.getWidth() != 16))
+      return emitOpError("expects A2/A3 txor src0, src1, tmp, and dst element "
+                         "type to be i8/u8/i16/u16");
+    return success();
+  };
 
-  return mlir::success();
+  auto verifyA5 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyBase();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it ||
+        (it.getWidth() != 8 && it.getWidth() != 16 && it.getWidth() != 32))
+      return emitOpError("expects A5 txor src0, src1, and dst element type to "
+                         "be i8/u8/i16/u16/i32/u32");
+    return success();
+  };
+
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add TXORS DPS/tilebuf implementation)
-//===----------------------------------------------------------------------===//
 
 mlir::LogicalResult mlir::pto::TXorSOp::verify() {
-  Type srcTy = getSrc().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like src and dst";
+  auto verifyCommon = [&]() -> FailureOr<Type> {
+    if (getSrc() == getDst()) {
+      emitOpError("expects src and dst to use different storage");
+      return failure();
+    }
+    Type srcTy = getSrc().getType();
+    Type dstTy = getDst().getType();
+    if (failed(verifyTileBufCommon(*this, srcTy, "src")) ||
+        failed(verifyTileBufCommon(*this, dstTy, "dst")))
+      return failure();
 
-  if (getElemTy(srcTy) != getElemTy(dstTy))
-    return emitOpError() << "expects src and dst to have the same element type";
+    Type srcElem = getElemTy(srcTy);
+    Type dstElem = getElemTy(dstTy);
+    if (!srcElem || !dstElem) {
+      emitOpError("failed to get element type for src/dst");
+      return failure();
+    }
+    if (srcElem != dstElem) {
+      emitOpError("expects src and dst to have the same element type");
+      return failure();
+    }
+    if (!isRowMajorTileBuf(srcTy) || !isRowMajorTileBuf(dstTy)) {
+      emitOpError("expects src and dst to use row-major layout");
+      return failure();
+    }
+    if (failed(verifyTileBufSameValidShape(*this, srcTy, dstTy, "src", "dst")))
+      return failure();
+    return srcElem;
+  };
 
-  return mlir::success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it || (it.getWidth() != 8 && it.getWidth() != 16))
+      return emitOpError(
+          "expects A2/A3 txors src and dst element type to be i8/u8/i16/u16");
+    return success();
+  };
+
+  auto verifyA5 = [&]() -> LogicalResult {
+    FailureOr<Type> elemOr = verifyCommon();
+    if (failed(elemOr))
+      return failure();
+    auto it = mlir::dyn_cast<IntegerType>(*elemOr);
+    if (!it ||
+        (it.getWidth() != 8 && it.getWidth() != 16 && it.getWidth() != 32))
+      return emitOpError("expects A5 txors src and dst element type to be "
+                         "i8/u8/i16/u16/i32/u32");
+    return success();
+  };
+
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
-//===----------------------------------------------------------------------===//
-// PTO.cpp  (add TSYNC DPS/tilebuf implementation)
-//===----------------------------------------------------------------------===//
 
-mlir::LogicalResult mlir::pto::TSyncOp::verify() {
-  Type eventsTy = getEvents().getType();
-  Type dstTy = getDst().getType();
-  if (!isPTOShapedLike(eventsTy) || !isPTOShapedLike(dstTy))
-    return emitOpError() << "expects PTO shaped-like events and dst";
-
-  if (getElemTy(eventsTy) != getElemTy(dstTy))
-    return emitOpError() << "expects events and dst to have the same element type";
-
-  return mlir::success();
+static LogicalResult verifySimdMaskVector(Operation *op, Type maskTy,
+                                          int64_t &lanesOut) {
+  auto maskVec = dyn_cast<VectorType>(maskTy);
+  if (!maskVec || maskVec.isScalable())
+    return op->emitOpError("expects fixed-width vector mask type");
+  if (!maskVec.getElementType().isInteger(1))
+    return op->emitOpError("expects mask element type to be i1");
+  lanesOut = maskVec.getNumElements();
+  if (lanesOut <= 0)
+    return op->emitOpError("expects positive mask lanes");
+  return success();
 }
 
-mlir::LogicalResult mlir::pto::TPrintOp::verify() {
-  auto srcType = getSrc().getType();
-  
-  // Support TileBufType and PartitionTensorViewType (replaces legacy TileView).
-  if (mlir::dyn_cast<mlir::pto::TileBufType>(srcType) ||
-      mlir::dyn_cast<mlir::pto::PartitionTensorViewType>(srcType)) {
-    return mlir::success();
+static LogicalResult verifySimdValueVector(Operation *op, Type valueTy,
+                                           int64_t expectedLanes) {
+  auto valueVec = dyn_cast<VectorType>(valueTy);
+  if (!valueVec || valueVec.isScalable())
+    return op->emitOpError("expects fixed-width vector value type");
+  if (valueVec.getNumElements() != expectedLanes)
+    return op->emitOpError("expects value lanes to match mask lanes");
+  Type elemTy = valueVec.getElementType();
+  if (!elemTy.isIntOrFloat())
+    return op->emitOpError(
+        "expects vector element type to be integer or float");
+  return success();
+}
+
+static bool isSupportedSimdReductionKind(StringRef kind) {
+  return kind == "add" || kind == "maximumf" || kind == "minimumf" ||
+         kind == "maxsi" || kind == "minsi" || kind == "maxui" ||
+         kind == "minui";
+}
+
+static LogicalResult
+computeExpectedTileBufMemrefStrides(TileBufType tileTy,
+                                    SmallVectorImpl<int64_t> &expectedStrides) {
+  if (tileTy.getRank() != 2)
+    return failure();
+
+  ArrayRef<int64_t> shape = tileTy.getShape();
+  if (shape.size() != 2)
+    return failure();
+  if (shape[0] == ShapedType::kDynamic || shape[1] == ShapedType::kDynamic)
+    return failure();
+
+  auto cfg = tileTy.getConfigAttr();
+  if (!cfg)
+    cfg = TileBufConfigAttr::getDefault(tileTy.getContext());
+
+  auto getElemBytes = [](Type elemTy) -> int64_t {
+    if (auto ft = elemTy.dyn_cast<FloatType>()) {
+      if (ft.isF16() || ft.isBF16())
+        return 2;
+      if (ft.isF32())
+        return 4;
+      if (ft.isF64())
+        return 8;
+    } else if (auto it = elemTy.dyn_cast<IntegerType>()) {
+      int64_t bytes = it.getWidth() / 8;
+      return bytes > 0 ? bytes : 1;
+    }
+    return -1;
+  };
+
+  auto readBLayoutI32 = [](Attribute attr, int32_t &out) -> bool {
+    if (auto a = dyn_cast<BLayoutAttr>(attr)) {
+      out = static_cast<int32_t>(a.getValue());
+      return true;
+    }
+    if (auto a = dyn_cast<IntegerAttr>(attr)) {
+      out = static_cast<int32_t>(a.getInt());
+      return true;
+    }
+    return false;
+  };
+
+  auto readSLayoutI32 = [](Attribute attr, int32_t &out) -> bool {
+    if (auto a = dyn_cast<SLayoutAttr>(attr)) {
+      out = static_cast<int32_t>(a.getValue());
+      return true;
+    }
+    if (auto a = dyn_cast<IntegerAttr>(attr)) {
+      out = static_cast<int32_t>(a.getInt());
+      return true;
+    }
+    return false;
+  };
+
+  int64_t innerRows = 1, innerCols = 1;
+  bool boxed = false;
+  int32_t bl = 0, sl = 0;
+  int32_t fr = 512;
+  (void)readBLayoutI32(cfg.getBLayout(), bl);
+  (void)readSLayoutI32(cfg.getSLayout(), sl);
+  if (auto attr = dyn_cast<IntegerAttr>(cfg.getSFractalSize()))
+    fr = static_cast<int32_t>(attr.getInt());
+
+  boxed = (sl != 0);
+  if (boxed) {
+    int64_t elemBytes = getElemBytes(tileTy.getElementType());
+    if (elemBytes <= 0)
+      return failure();
+    if (fr == 1024) {
+      innerRows = 16;
+      innerCols = 16;
+    } else if (fr == 32) {
+      innerRows = 16;
+      innerCols = 2;
+    } else if (fr == 512) {
+      if (sl == 1) {
+        innerRows = 16;
+        innerCols = 32 / elemBytes;
+      } else if (sl == 2) {
+        innerRows = 32 / elemBytes;
+        innerCols = 16;
+      } else {
+        return failure();
+      }
+    } else {
+      return failure();
+    }
   }
-  
-  return emitOpError() << "expects tile_buf or partition_tensor_view types for src";
+
+  expectedStrides.clear();
+  if (!boxed) {
+    if (bl == 1) {
+      expectedStrides.push_back(1);
+      expectedStrides.push_back(shape[0]);
+    } else {
+      expectedStrides.push_back(shape[1]);
+      expectedStrides.push_back(1);
+    }
+    return success();
+  }
+
+  if (bl == 1) {
+    if (sl != 1)
+      return failure();
+    expectedStrides.push_back(innerCols);
+    expectedStrides.push_back(shape[0]);
+    return success();
+  }
+
+  expectedStrides.push_back(shape[1]);
+  expectedStrides.push_back(innerRows);
+  return success();
 }
 
-//===----------------------------------------------------------------------===//
-// PTO Matmul* custom verification and type inference (keep your existing code)
-//===----------------------------------------------------------------------===//
+// ---- Tile Fusion Region Ops ----
+LogicalResult FusionRegionOp::verify() {
+  Region &bodyRegion = getBody();
+  if (bodyRegion.empty())
+    return emitOpError("expects a non-empty body region");
+
+  Block &body = bodyRegion.front();
+  if (body.getNumArguments() != 0)
+    return emitOpError() << "expects body block to have no arguments, got "
+                         << body.getNumArguments();
+
+  auto yield = dyn_cast_or_null<YieldOp>(body.getTerminator());
+  if (!yield)
+    return emitOpError("expects body to terminate with pto.yield");
+
+  if (yield.getValues().size() != getOutputs().size())
+    return emitOpError() << "expects pto.yield to return "
+                         << getOutputs().size() << " values, got "
+                         << yield.getValues().size();
+
+  for (auto [idx, pair] :
+       llvm::enumerate(llvm::zip(yield.getValues(), getOutputs()))) {
+    Value yielded = std::get<0>(pair);
+    Value output = std::get<1>(pair);
+    if (yielded.getType() != output.getType())
+      return emitOpError() << "expects yielded value #" << idx << " to have "
+                           << "type " << output.getType() << ", got "
+                           << yielded.getType();
+  }
+
+  return success();
+}
+
+LogicalResult YieldOp::verify() {
+  auto parent = dyn_cast_or_null<FusionRegionOp>(getOperation()->getParentOp());
+  if (!parent)
+    return emitOpError("expects parent op to be pto.fusion_region");
+
+  if (getValues().size() != parent.getOutputs().size())
+    return emitOpError() << "expects " << parent.getOutputs().size()
+                         << " yielded values to match parent results, got "
+                         << getValues().size();
+
+  for (auto [idx, pair] :
+       llvm::enumerate(llvm::zip(getValues(), parent.getOutputs()))) {
+    Value yielded = std::get<0>(pair);
+    Value output = std::get<1>(pair);
+    if (yielded.getType() != output.getType())
+      return emitOpError() << "expects yielded value #" << idx << " to have "
+                           << "type " << output.getType() << ", got "
+                           << yielded.getType();
+  }
+
+  return success();
+}
+
+mlir::LogicalResult mlir::pto::SimdTileToMemrefOp::verify() {
+  auto memTy = dyn_cast<MemRefType>(getDst().getType());
+  if (!memTy)
+    return emitOpError("expects result to be memref");
+
+  Type srcTy = getSrc().getType();
+  if (auto tileTy = dyn_cast<TileBufType>(srcTy)) {
+    if (memTy.getElementType() != tileTy.getElementType()) {
+      return emitOpError(
+          "expects memref element type to match tile_buf element type");
+    }
+
+    if (memTy.getMemorySpace() != tileTy.getMemorySpace()) {
+      return emitOpError(
+          "expects memref memory space to match tile_buf memory space");
+    }
+
+    if (memTy.getRank() != tileTy.getRank()) {
+      return emitOpError("expects memref rank to match tile_buf rank");
+    }
+
+    ArrayRef<int64_t> tileShape = tileTy.getShape();
+    ArrayRef<int64_t> validShape = tileTy.getValidShape();
+    ArrayRef<int64_t> memShape = memTy.getShape();
+    if (tileShape.size() != memShape.size()) {
+      return emitOpError(
+          "expects memref shape rank to match tile_buf shape rank");
+    }
+
+    if (validShape.size() != memShape.size()) {
+      return emitOpError(
+          "expects tile_buf valid shape rank to match memref shape rank");
+    }
+
+    for (unsigned i = 0; i < validShape.size(); ++i) {
+      int64_t expect = validShape[i];
+      if (expect < 0) {
+        // For dynamic valid dims ('?'), accept either:
+        // 1) dynamic memref dim, or
+        // 2) physical static tile dim (legacy OP-Lib templates).
+        if (memShape[i] >= 0 && memShape[i] != tileShape[i]) {
+          return emitOpError()
+                 << "expects memref dim " << i
+                 << " to be dynamic or match physical tile dim " << tileShape[i]
+                 << " because tile_buf valid dim is ?";
+        }
+        continue;
+      }
+
+      if (memShape[i] != expect) {
+        return emitOpError() << "expects memref dim " << i
+                             << " to match tile_buf valid dim; got "
+                             << memShape[i] << ", expected " << expect;
+      }
+    }
+
+    SmallVector<int64_t, 4> expectedStrides;
+    if (failed(computeExpectedTileBufMemrefStrides(tileTy, expectedStrides))) {
+      return emitOpError("cannot infer expected strides from tile_buf layout");
+    }
+
+    SmallVector<int64_t, 4> memStrides;
+    int64_t memOffset = ShapedType::kDynamic;
+    if (failed(getStridesAndOffset(memTy, memStrides, memOffset))) {
+      return emitOpError("expects memref to use strided layout");
+    }
+    if (memOffset != 0) {
+      return emitOpError("expects memref offset to be 0");
+    }
+    if (memStrides.size() != expectedStrides.size()) {
+      return emitOpError("expects memref stride rank to match tile_buf rank");
+    }
+    for (unsigned i = 0; i < expectedStrides.size(); ++i) {
+      if (memStrides[i] != expectedStrides[i]) {
+        return emitOpError()
+               << "expects memref strides to match tile_buf layout; got "
+               << memStrides[i] << " at dim " << i << ", expected "
+               << expectedStrides[i];
+      }
+    }
+    return success();
+  }
+
+  auto srcMemTy = dyn_cast<MemRefType>(srcTy);
+  if (!srcMemTy)
+    return emitOpError("expects src to be !pto.tile_buf or memref");
+
+  if (srcMemTy.getElementType() != memTy.getElementType()) {
+    return emitOpError("expects src/result memref element types to match");
+  }
+
+  if (srcMemTy.getMemorySpace() != memTy.getMemorySpace()) {
+    return emitOpError("expects src/result memref memory spaces to match");
+  }
+
+  if (srcMemTy.getRank() != memTy.getRank()) {
+    return emitOpError("expects src/result memref ranks to match");
+  }
+
+  ArrayRef<int64_t> srcShape = srcMemTy.getShape();
+  ArrayRef<int64_t> dstShape = memTy.getShape();
+  for (unsigned i = 0; i < srcShape.size(); ++i) {
+    if (srcShape[i] >= 0 && dstShape[i] >= 0 && srcShape[i] != dstShape[i]) {
+      return emitOpError()
+             << "expects compatible src/result memref shapes; dim " << i
+             << " mismatches (" << srcShape[i] << " vs " << dstShape[i] << ")";
+    }
+  }
+
+  return success();
+}
+
+mlir::LogicalResult mlir::pto::SimdPredicateOp::verify() {
+  int64_t lanes = -1;
+  if (failed(verifySimdMaskVector(*this, getMask().getType(), lanes)))
+    return failure();
+  return success();
+}
+
+mlir::LogicalResult mlir::pto::SimdLoadOp::verify() {
+  auto memTy = dyn_cast<MemRefType>(getSrc().getType());
+  if (!memTy)
+    return emitOpError("expects src to be memref");
+  if (memTy.getRank() != 1)
+    return emitOpError("expects rank-1 memref source");
+
+  int64_t lanes = -1;
+  if (failed(verifySimdMaskVector(*this, getMask().getType(), lanes)))
+    return failure();
+  if (failed(verifySimdValueVector(*this, getValue().getType(), lanes)))
+    return failure();
+
+  auto valueVec = cast<VectorType>(getValue().getType());
+  if (valueVec.getElementType() != memTy.getElementType())
+    return emitOpError(
+        "expects memref element type to match value vector element type");
+  return success();
+}
+
+mlir::LogicalResult mlir::pto::SimdStoreOp::verify() {
+  auto memTy = dyn_cast<MemRefType>(getDst().getType());
+  if (!memTy)
+    return emitOpError("expects dst to be memref");
+  if (memTy.getRank() != 1)
+    return emitOpError("expects rank-1 memref destination");
+
+  int64_t lanes = -1;
+  if (failed(verifySimdMaskVector(*this, getMask().getType(), lanes)))
+    return failure();
+  if (failed(verifySimdValueVector(*this, getValue().getType(), lanes)))
+    return failure();
+
+  auto valueVec = cast<VectorType>(getValue().getType());
+  if (valueVec.getElementType() != memTy.getElementType())
+    return emitOpError(
+        "expects memref element type to match value vector element type");
+  return success();
+}
+
+mlir::LogicalResult mlir::pto::SimdLoadPUOp::verify() {
+  auto memTy = dyn_cast<MemRefType>(getSrc().getType());
+  if (!memTy)
+    return emitOpError("expects src to be memref");
+  if (memTy.getRank() != 1)
+    return emitOpError("expects rank-1 memref source");
+
+  if (getStep() <= 0)
+    return emitOpError("expects step to be > 0");
+
+  int64_t lanes = -1;
+  if (failed(verifySimdMaskVector(*this, getMask().getType(), lanes)))
+    return failure();
+  if (failed(verifySimdValueVector(*this, getValue().getType(), lanes)))
+    return failure();
+
+  auto valueVec = cast<VectorType>(getValue().getType());
+  if (valueVec.getElementType() != memTy.getElementType())
+    return emitOpError(
+        "expects memref element type to match value vector element type");
+  return success();
+}
+
+mlir::LogicalResult mlir::pto::SimdStorePUOp::verify() {
+  auto memTy = dyn_cast<MemRefType>(getDst().getType());
+  if (!memTy)
+    return emitOpError("expects dst to be memref");
+  if (memTy.getRank() != 1)
+    return emitOpError("expects rank-1 memref destination");
+
+  if (getStep() <= 0)
+    return emitOpError("expects step to be > 0");
+
+  int64_t lanes = -1;
+  if (failed(verifySimdMaskVector(*this, getMask().getType(), lanes)))
+    return failure();
+  if (failed(verifySimdValueVector(*this, getValue().getType(), lanes)))
+    return failure();
+
+  auto valueVec = cast<VectorType>(getValue().getType());
+  if (valueVec.getElementType() != memTy.getElementType())
+    return emitOpError(
+        "expects memref element type to match value vector element type");
+  return success();
+}
+
+mlir::LogicalResult mlir::pto::SimdReductionOp::verify() {
+  auto srcTy = dyn_cast<VectorType>(getOperand().getType());
+  if (!srcTy || srcTy.isScalable())
+    return emitOpError("expects fixed-width vector operand type");
+
+  auto dstTy = dyn_cast<VectorType>(getResult().getType());
+  if (!dstTy || dstTy.isScalable())
+    return emitOpError("expects fixed-width vector result type");
+  if (srcTy != dstTy)
+    return emitOpError("expects operand and result vector types to match");
+
+  Type elemTy = srcTy.getElementType();
+  if (!elemTy.isIntOrFloat())
+    return emitOpError("expects vector element type to be integer or float");
+
+  StringRef kind = getKind();
+  if (!isSupportedSimdReductionKind(kind)) {
+    return emitOpError() << "unsupported reduction kind '" << kind
+                         << "'; expected add, maximumf, minimumf, maxsi, "
+                            "minsi, maxui, or minui";
+  }
+
+  if ((kind == "maximumf" || kind == "minimumf") && !elemTy.isa<FloatType>())
+    return emitOpError(
+        "expects floating-point vector element type for maximumf/minimumf");
+
+  if ((kind == "maxsi" || kind == "minsi" || kind == "maxui" ||
+       kind == "minui") &&
+      !elemTy.isSignlessInteger()) {
+    return emitOpError("expects signless integer vector element type for "
+                       "integer reduction kinds");
+  }
+
+  return success();
+}
+
+static LogicalResult verifySimdPackedPredicateDst(Operation *op, Type dstTy) {
+  Type elemTy;
+  if (auto tileTy = dyn_cast<TileBufType>(dstTy)) {
+    elemTy = tileTy.getElementType();
+  } else if (auto memTy = dyn_cast<MemRefType>(dstTy)) {
+    elemTy = memTy.getElementType();
+  } else {
+    return op->emitOpError("expects dst to be !pto.tile_buf or memref");
+  }
+
+  auto intTy = dyn_cast<IntegerType>(elemTy);
+  if (!intTy || intTy.getWidth() != 8)
+    return op->emitOpError("expects dst element type to be i8/ui8");
+  return success();
+}
+
+mlir::LogicalResult mlir::pto::SimdStorePredicateOp::verify() {
+  auto lhsTy = dyn_cast<VectorType>(getLhs().getType());
+  if (!lhsTy || lhsTy.isScalable())
+    return emitOpError("expects lhs to be a fixed-width vector type");
+  if (!lhsTy.getElementType().isIntOrFloat())
+    return emitOpError("expects lhs element type to be integer or float");
+
+  Type rhsTy = getRhs().getType();
+  if (auto rhsVecTy = dyn_cast<VectorType>(rhsTy)) {
+    if (rhsVecTy.isScalable())
+      return emitOpError("expects rhs vector to be fixed-width");
+    if (rhsVecTy != lhsTy)
+      return emitOpError("expects rhs vector type to match lhs");
+  } else if (rhsTy != lhsTy.getElementType()) {
+    return emitOpError(
+        "expects rhs to be either a matching vector type or lhs element type");
+  }
+
+  return verifySimdPackedPredicateDst(*this, getDst().getType());
+}
+mlir::LogicalResult mlir::pto::TPrintOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
+  auto srcType = getSrc().getType();
+  if (auto tb = mlir::dyn_cast<mlir::pto::TileBufType>(srcType)) {
+    auto elem = tb.getElementType();
+    if (!(elem.isF16() || elem.isF32() || elem.isInteger(8) ||
+          elem.isInteger(16) || elem.isInteger(32)))
+      return emitOpError() << "expects printable tile element type";
+    auto space = getPTOMemorySpaceEnum(srcType);
+    if (!space || *space != pto::AddressSpace::VEC)
+      return emitOpError()
+             << "expects printable tile_buf to be in vec address space";
+    return success();
+  }
+  if (mlir::dyn_cast<MemRefType>(srcType) ||
+      mlir::dyn_cast<mlir::pto::PartitionTensorViewType>(srcType))
+    return mlir::success();
+  return emitOpError()
+         << "expects tile_buf, memref, or partition_tensor_view for src";
+}
 
 static LogicalResult verifyMatmulCommon(Operation *op, Value lhs, Value rhs,
-                                       Value biasOpt, Type maybeDstElemTy,
-                                       Type maybeResultElemTy) {
+                                        Value biasOpt, Type maybeDstElemTy,
+                                        Type maybeResultElemTy) {
   // ---- case A: tensor/memref (ShapedType) ----
   if (auto lhsTy = dyn_cast<ShapedType>(lhs.getType())) {
     auto rhsTy = dyn_cast<ShapedType>(rhs.getType());
     if (!rhsTy || !lhsTy.hasRank() || !rhsTy.hasRank())
-      return op->emitOpError("lhs/rhs must be ranked tensor or memref");
+      return op->emitOpError(
+          "expects lhs and rhs to be ranked tensors or memrefs");
 
     if (lhsTy.getElementType() != rhsTy.getElementType())
       return op->emitOpError()
-             << "lhs/rhs element types must match, but got lhs="
+             << "expects lhs and rhs to have the same element type, but got "
+                "lhs="
              << lhsTy.getElementType() << " rhs=" << rhsTy.getElementType();
 
     if (biasOpt) {
       auto biasTy = dyn_cast<ShapedType>(biasOpt.getType());
       if (!biasTy || !biasTy.hasRank())
-        return op->emitOpError("bias must be ranked tensor or memref");
+        return op->emitOpError("expects bias to be a ranked tensor or memref");
       if (biasTy.getElementType() != lhsTy.getElementType())
         return op->emitOpError()
-               << "bias element type must match lhs/rhs element type, but got bias="
+               << "expects bias to have the same element type as lhs and rhs, "
+                  "but got bias="
                << biasTy.getElementType() << " vs " << lhsTy.getElementType();
     }
 
     if (maybeDstElemTy && maybeDstElemTy != lhsTy.getElementType())
       return op->emitOpError()
-             << "dst element type must match lhs/rhs element type, but got dst="
+             << "expects dst to have the same element type as lhs and rhs, but "
+                "got dst="
              << maybeDstElemTy << " vs " << lhsTy.getElementType();
 
     if (maybeResultElemTy && maybeResultElemTy != lhsTy.getElementType())
       return op->emitOpError()
-             << "result element type must match lhs/rhs element type, but got result="
+             << "expects result to have the same element type as lhs and rhs, "
+                "but got result="
              << maybeResultElemTy << " vs " << lhsTy.getElementType();
 
     return success();
@@ -3335,123 +7539,102 @@ static LogicalResult verifyMatmulCommon(Operation *op, Value lhs, Value rhs,
   auto lhsTile = dyn_cast<mlir::pto::TileType>(lhs.getType());
   auto rhsTile = dyn_cast<mlir::pto::TileType>(rhs.getType());
   if (!lhsTile || !rhsTile)
-    return op->emitOpError("lhs/rhs must be ranked tensor/memref or !pto.tile");
+    return op->emitOpError(
+        "expects lhs and rhs to be ranked tensors, memrefs, or !pto.tile");
 
   if (lhsTile.getElementType() != rhsTile.getElementType())
-    return op->emitOpError() << "tile lhs/rhs element types must match, but got lhs="
-                             << lhsTile.getElementType() << " rhs=" << rhsTile.getElementType();
+    return op->emitOpError()
+           << "expects lhs and rhs tiles to have the same element type, but "
+              "got lhs="
+           << lhsTile.getElementType() << " rhs=" << rhsTile.getElementType();
 
-  if ((int64_t)lhsTile.getShape().size() != 2 || (int64_t)rhsTile.getShape().size() != 2)
-    return op->emitOpError("tile matmul expects 2D tiles");
+  if ((int64_t)lhsTile.getShape().size() != 2 ||
+      (int64_t)rhsTile.getShape().size() != 2)
+    return op->emitOpError("expects lhs and rhs tiles to be 2D");
 
   if (lhsTile.getShape()[1] != rhsTile.getShape()[0])
-    return op->emitOpError() << "tile matmul expects lhs dim1 == rhs dim0, but got "
-                             << lhsTile.getShape()[1] << " vs " << rhsTile.getShape()[0];
+    return op->emitOpError()
+           << "expects lhs dim1 to equal rhs dim0, but got "
+           << lhsTile.getShape()[1] << " vs " << rhsTile.getShape()[0];
 
   if (biasOpt) {
     auto biasTile = dyn_cast<mlir::pto::TileType>(biasOpt.getType());
     if (!biasTile)
-      return op->emitOpError("bias must be !pto.tile when lhs/rhs are tile");
+      return op->emitOpError(
+          "expects bias to be !pto.tile when lhs and rhs are !pto.tile");
     if (biasTile.getElementType() != lhsTile.getElementType())
-      return op->emitOpError("bias element type must match tile element type");
+      return op->emitOpError(
+          "expects bias to have the same element type as lhs and rhs");
   }
 
   if (maybeDstElemTy && maybeDstElemTy != lhsTile.getElementType())
-    return op->emitOpError() << "dst element type mismatch";
+    return op->emitOpError()
+           << "expects dst to have the same element type as lhs and rhs";
 
   if (maybeResultElemTy && maybeResultElemTy != lhsTile.getElementType())
-    return op->emitOpError() << "result element type mismatch";
-
-  return success();
-}
-
-
-static LogicalResult verifyMatmulAccCommon(Operation *op, Value accIn, Value lhs,
-                                          Value rhs, Type maybeDstElemTy,
-                                          Type maybeResultElemTy) {
-  auto accTy = dyn_cast<ShapedType>(accIn.getType());
-  auto lhsTy = dyn_cast<ShapedType>(lhs.getType());
-  auto rhsTy = dyn_cast<ShapedType>(rhs.getType());
-  if (!accTy || !lhsTy || !rhsTy || !accTy.hasRank() || !lhsTy.hasRank() ||
-      !rhsTy.hasRank())
-    return op->emitOpError("acc_in/lhs/rhs must be ranked tensor or memref");
-
-  Type elem = accTy.getElementType();
-  if (lhsTy.getElementType() != elem || rhsTy.getElementType() != elem)
     return op->emitOpError()
-           << "acc_in/lhs/rhs element types must match, but got acc_in="
-           << elem << " lhs=" << lhsTy.getElementType()
-           << " rhs=" << rhsTy.getElementType();
-
-  if (maybeDstElemTy && maybeDstElemTy != elem)
-    return op->emitOpError()
-           << "dst element type must match acc_in element type, but got dst="
-           << maybeDstElemTy << " vs " << elem;
-
-  if (maybeResultElemTy && maybeResultElemTy != elem)
-    return op->emitOpError()
-           << "result element type must match acc_in element type, but got result="
-           << maybeResultElemTy << " vs " << elem;
-
-  if (accTy.getRank() == 2 && lhsTy.getRank() == 2 && rhsTy.getRank() == 2 &&
-      accTy.hasStaticShape() && lhsTy.hasStaticShape() &&
-      rhsTy.hasStaticShape()) {
-    int64_t M = lhsTy.getDimSize(0);
-    int64_t K1 = lhsTy.getDimSize(1);
-    int64_t K2 = rhsTy.getDimSize(0);
-    int64_t N = rhsTy.getDimSize(1);
-
-    if (K1 != K2)
-      return op->emitOpError()
-             << "matmul_acc expects lhs dim1 == rhs dim0, but got " << K1
-             << " vs " << K2;
-
-    if (accTy.getDimSize(0) != M || accTy.getDimSize(1) != N)
-      return op->emitOpError()
-             << "acc_in must have shape {M,N} matching matmul result, but got acc_in="
-             << accTy << " while expected {" << M << "," << N << "}";
-  }
+           << "expects result to have the same element type as lhs and rhs";
 
   return success();
 }
 
 LogicalResult mlir::pto::TMatmulOp::verify() {
-  if (getPTOTypeRank(getLhs().getType()) == -1 || getPTOTypeRank(getRhs().getType()) == -1 ||
-      getPTOTypeRank(getDst().getType()) == -1)
-    return emitOpError("lhs/rhs/dst must be PTO shaped-like types");
-  return success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    if (failed(verifyMatTileOperands(*this, getLhs().getType(),
+                                     getRhs().getType(), getDst().getType())))
+      return failure();
+    if (failed(verifyMatmulTypeTriple(*this, getElemTy(getLhs().getType()),
+                                      getElemTy(getRhs().getType()),
+                                      getElemTy(getDst().getType()))))
+      return failure();
+    return verifyMatmulLike(*this, getLhs().getType(), getRhs().getType(),
+                            getDst().getType());
+  };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyA2A3(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 
 LogicalResult mlir::pto::TGemvOp::verify() {
-  if (getPTOTypeRank(getLhs().getType()) == -1 ||
-      getPTOTypeRank(getRhs().getType()) == -1 ||
-      getPTOTypeRank(getDst().getType()) == -1)
-    return emitOpError("lhs/rhs/dst must be PTO shaped-like types");
-  return success();
+  auto verifyA2A3 = [&]() -> LogicalResult {
+    if (failed(verifyGemvTileOperands(*this, getLhs().getType(),
+                                      getRhs().getType(), getDst().getType())))
+      return failure();
+    if (failed(verifyMatmulTypeTriple(*this, getElemTy(getLhs().getType()),
+                                      getElemTy(getRhs().getType()),
+                                      getElemTy(getDst().getType()))))
+      return failure();
+    return verifyMatmulLike(*this, getLhs().getType(), getRhs().getType(),
+                            getDst().getType());
+  };
+  auto verifyA5 = [&]() -> LogicalResult { return verifyA2A3(); };
+  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 
 LogicalResult mlir::pto::TMatmulAccOp::verify() {
-  if (getPTOTypeRank(getAccIn().getType()) == -1 ||
-      getPTOTypeRank(getLhs().getType()) == -1 ||
-      getPTOTypeRank(getRhs().getType()) == -1 ||
-      getPTOTypeRank(getDst().getType()) == -1)
-    return emitOpError("acc_in/lhs/rhs/dst must be PTO shaped-like types");
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
+  if (failed(verifyAccTileCommon(*this, getAccIn().getType(), "acc_in")) ||
+      failed(verifyMatTileOperands(*this, getLhs().getType(),
+                                   getRhs().getType(), getDst().getType())))
+    return failure();
   return success();
 }
 
 LogicalResult mlir::pto::TGemvAccOp::verify() {
-  if (getPTOTypeRank(getAccIn().getType()) == -1 ||
-      getPTOTypeRank(getLhs().getType()) == -1 ||
-      getPTOTypeRank(getRhs().getType()) == -1 ||
-      getPTOTypeRank(getDst().getType()) == -1)
-    return emitOpError("acc_in/lhs/rhs/dst must be PTO shaped-like types");
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
+  if (failed(verifyAccTileCommon(*this, getAccIn().getType(), "acc_in")) ||
+      failed(verifyGemvTileOperands(*this, getLhs().getType(),
+                                    getRhs().getType(), getDst().getType())))
+    return failure();
   return success();
 }
 
 //===----------------------------------------------------------------------===//
 // inferReturnTypes() for matmul ops (keep your existing code)
 //===----------------------------------------------------------------------===
-static mlir::Type inferMatmulTileResult2DFromAB(MLIRContext *context, ValueRange operands) {
+static mlir::Type inferMatmulTileResult2DFromAB(MLIRContext *context,
+                                                ValueRange operands) {
   if (operands.size() < 2)
     return mlir::Type();
 
@@ -3522,8 +7705,7 @@ namespace pto {
 
 static LogicalResult parseShapeAndElem(AsmParser &parser,
                                        SmallVectorImpl<int64_t> &shape,
-                                       Type &elementType,
-                                       bool allowDynamic) {
+                                       Type &elementType, bool allowDynamic) {
   if (parser.parseLess())
     return failure();
 
@@ -3539,8 +7721,7 @@ static LogicalResult parseShapeAndElem(AsmParser &parser,
   return success();
 }
 
-static void printShapeAndElem(AsmPrinter &printer,
-                              ArrayRef<int64_t> shape,
+static void printShapeAndElem(AsmPrinter &printer, ArrayRef<int64_t> shape,
                               Type elementType) {
   printer << "<";
   for (auto d : shape) {
@@ -3563,7 +7744,7 @@ Type PartitionTensorViewType::parse(AsmParser &parser) {
   Type elemTy;
   if (failed(parseShapeAndElem(parser, shape, elemTy, /*allowDynamic=*/true)))
     return Type();
-  
+
   return PartitionTensorViewType::get(parser.getContext(), shape, elemTy);
 }
 
@@ -3589,7 +7770,8 @@ void TileType::print(AsmPrinter &printer) const {
 // =============================================================================
 
 // Helper: 递归地将 Add 表达式拆解为单独的项列表
-static void flattenAddExpr(AffineExpr expr, SmallVectorImpl<AffineExpr> &terms) {
+static void flattenAddExpr(AffineExpr expr,
+                           SmallVectorImpl<AffineExpr> &terms) {
   if (auto add = expr.dyn_cast<AffineBinaryOpExpr>()) {
     if (add.getKind() == AffineExprKind::Add) {
       flattenAddExpr(add.getLHS(), terms);
@@ -3601,12 +7783,14 @@ static void flattenAddExpr(AffineExpr expr, SmallVectorImpl<AffineExpr> &terms) 
 }
 
 // Helper: 从 AffineMap 中提取 Strides
-static void decomposeStridedLayout(AffineMap map, SmallVectorImpl<int64_t> &strides) {
+static void decomposeStridedLayout(AffineMap map,
+                                   SmallVectorImpl<int64_t> &strides) {
   // 1. 初始化
   strides.assign(map.getNumDims(), 0);
-  
-  if (map.getNumResults() != 1) return;
-  
+
+  if (map.getNumResults() != 1)
+    return;
+
   // 2. 摊平表达式
   SmallVector<AffineExpr, 4> terms;
   flattenAddExpr(map.getResult(0), terms);
@@ -3626,7 +7810,7 @@ static void decomposeStridedLayout(AffineMap map, SmallVectorImpl<int64_t> &stri
             continue;
           }
         }
-        
+
         // 尝试匹配 LHS=Const, RHS=Dim (乘法交换律)
         if (auto dim = rhs.dyn_cast<AffineDimExpr>()) {
           if (auto cst = lhs.dyn_cast<AffineConstantExpr>()) {
@@ -3651,11 +7835,11 @@ static void decomposeStridedLayout(AffineMap map, SmallVectorImpl<int64_t> &stri
 // It ensures that the order of AffineExpr addition is:
 //   0 + (d0*str0 + d1*str1...) + (s0*str0 + s1*str1...)
 // This guarantees bitwise-identical AffineMaps for verification.
-static AffineMap buildStrictBitwiseAffineMap(MLIRContext *ctx, 
-                                             ArrayRef<int64_t> strides, 
+static AffineMap buildStrictBitwiseAffineMap(MLIRContext *ctx,
+                                             ArrayRef<int64_t> strides,
                                              bool isMultiDimSymbol) {
   unsigned rank = strides.size();
-  
+
   // Step 1: Initialize with Constant(0)
   AffineExpr totalExpr = getAffineConstantExpr(0, ctx);
 
@@ -3675,65 +7859,76 @@ static AffineMap buildStrictBitwiseAffineMap(MLIRContext *ctx,
       auto str = getAffineConstantExpr(strides[i], ctx);
       totalExpr = totalExpr + (sym * str);
     }
-  } 
-  // (Optional: handle single dynamic offset case if needed, omitted for clarity)
+  }
+  // (Optional: handle single dynamic offset case if needed, omitted for
+  // clarity)
 
   // numSymbols is rank if multi-dim (for offsets), else 0
   unsigned numSymbols = isMultiDimSymbol ? rank : 0;
   return AffineMap::get(rank, numSymbols, totalExpr);
 }
 
-
 // =============================================================================
 // Parser Implementation
 // =============================================================================
 
 // Helper for parsing [64, 1]
-static ParseResult parseStrideList(AsmParser &parser, SmallVectorImpl<int64_t> &strides) {
-  if (parser.parseLSquare()) return failure();
+static ParseResult parseStrideList(AsmParser &parser,
+                                   SmallVectorImpl<int64_t> &strides) {
+  if (parser.parseLSquare())
+    return failure();
   do {
     int64_t stride;
-    if (parser.parseInteger(stride)) return failure();
+    if (parser.parseInteger(stride))
+      return failure();
     strides.push_back(stride);
   } while (succeeded(parser.parseOptionalComma()));
-  if (parser.parseRSquare()) return failure();
+  if (parser.parseRSquare())
+    return failure();
   return success();
 }
 
 // The custom attribute parser for: strided<[64, 1], offset: [?, ?]>
 static ParseResult parseStridedLayout(AsmParser &parser, Attribute &layout) {
-  if (parser.parseLess()) return failure();
-  
+  if (parser.parseLess())
+    return failure();
+
   // 1. Parse Strides
   SmallVector<int64_t> strides;
-  if (parseStrideList(parser, strides)) return failure();
-  
+  if (parseStrideList(parser, strides))
+    return failure();
+
   bool isMultiDim = false;
   unsigned numSymbols = 0;
 
   // 2. Parse Offset
   if (succeeded(parser.parseOptionalComma())) {
-    if (parser.parseKeyword("offset") || parser.parseColon()) return failure();
-    
+    if (parser.parseKeyword("offset") || parser.parseColon())
+      return failure();
+
     // Check for multi-dim syntax: [?, ?]
     if (succeeded(parser.parseOptionalLSquare())) {
       isMultiDim = true;
       do {
-        if (parser.parseQuestion()) return failure();
+        if (parser.parseQuestion())
+          return failure();
         numSymbols++;
       } while (succeeded(parser.parseOptionalComma()));
-      if (parser.parseRSquare()) return failure();
+      if (parser.parseRSquare())
+        return failure();
     } else {
       // Fallback for old scalar syntax '?'
-      if (parser.parseOptionalQuestion()) { /* handle single scalar */ }
+      if (parser.parseOptionalQuestion()) { /* handle single scalar */
+      }
     }
   }
-  
-  if (parser.parseGreater()) return failure();
+
+  if (parser.parseGreater())
+    return failure();
 
   // 3. Validation
   if (isMultiDim && numSymbols != strides.size()) {
-    return parser.emitError(parser.getCurrentLocation(), 
+    return parser.emitError(parser.getCurrentLocation(),
                             "Number of offset symbols must match rank");
   }
 
@@ -3741,7 +7936,7 @@ static ParseResult parseStridedLayout(AsmParser &parser, Attribute &layout) {
   // Delegate to the strict builder
   MLIRContext *ctx = parser.getContext();
   AffineMap map = buildStrictBitwiseAffineMap(ctx, strides, isMultiDim);
-  
+
   layout = AffineMapAttr::get(map);
   return success();
 }
@@ -3751,12 +7946,17 @@ static ParseResult parseStridedLayout(AsmParser &parser, Attribute &layout) {
 // =============================================================================
 
 static void printLayout(AsmPrinter &printer, Attribute layoutAttr) {
-  if (!layoutAttr) return;
+  if (!layoutAttr)
+    return;
   auto mapAttr = llvm::dyn_cast<AffineMapAttr>(layoutAttr);
-  if (!mapAttr) { printer << ", " << layoutAttr; return; }
+  if (!mapAttr) {
+    printer << ", " << layoutAttr;
+    return;
+  }
 
   AffineMap map = mapAttr.getValue();
-  if (map.isIdentity()) return; 
+  if (map.isIdentity())
+    return;
 
   // 1. [核心修改] 反解 Strides
   SmallVector<int64_t> strides;
@@ -3764,7 +7964,7 @@ static void printLayout(AsmPrinter &printer, Attribute layoutAttr) {
 
   printer << ", strided<[";
   // 2. 打印真实的 strides
-  llvm::interleaveComma(strides, printer); 
+  llvm::interleaveComma(strides, printer);
   printer << "]";
 
   // Print Offset: [?, ?]
@@ -3773,7 +7973,8 @@ static void printLayout(AsmPrinter &printer, Attribute layoutAttr) {
     printer << ", offset: [";
     for (unsigned i = 0; i < numSyms; ++i) {
       printer << "?";
-      if (i < numSyms - 1) printer << ", ";
+      if (i < numSyms - 1)
+        printer << ", ";
     }
     printer << "]";
   }
@@ -3781,7 +7982,6 @@ static void printLayout(AsmPrinter &printer, Attribute layoutAttr) {
 }
 
 // ---- TileBuf ---
-
 
 // Tile subset 相关实现
 
@@ -3795,20 +7995,24 @@ LogicalResult SubsetOp::inferReturnTypes(
     SmallVectorImpl<Type> &inferredReturnTypes) {
 
   // 1. 获取 Source Type
-  if (operands.empty()) return failure();
+  if (operands.empty())
+    return failure();
   auto sourceType = llvm::dyn_cast<TileBufType>(operands[0].getType());
-  if (!sourceType) return failure();
+  if (!sourceType)
+    return failure();
 
   // 2. 获取 Result Shape (Sizes)
   ArrayAttr sizeAttr;
   if (properties) {
     const auto *prop = properties.as<SubsetOp::Properties *>();
-    if (prop) sizeAttr = prop->sizes;
+    if (prop)
+      sizeAttr = prop->sizes;
   }
   if (!sizeAttr && attributes) {
     sizeAttr = attributes.getAs<ArrayAttr>("sizes");
   }
-  if (!sizeAttr) return failure();
+  if (!sizeAttr)
+    return failure();
 
   SmallVector<int64_t> resultShape;
   for (auto attr : sizeAttr) {
@@ -3869,12 +8073,14 @@ LogicalResult SubsetOp::inferReturnTypes(
 
   // 3. 继承 Config (若为空使用默认)
   auto cfg = sourceType.getConfigAttr();
-  if (!cfg) cfg = TileBufConfigAttr::getDefault(context);
+  if (!cfg)
+    cfg = TileBufConfigAttr::getDefault(context);
 
   // 4. 构建 Result Type
-  auto resultType = TileBufType::get(
-      context, resultShape, sourceType.getElementType(),
-      sourceType.getMemorySpace(), validShape, cfg);
+  auto canonicalValidShape = canonicalizeTileBufValidShape(validShape);
+  auto resultType =
+      TileBufType::get(context, resultShape, sourceType.getElementType(),
+                       sourceType.getMemorySpace(), canonicalValidShape, cfg);
 
   inferredReturnTypes.push_back(resultType);
   return success();
@@ -3939,7 +8145,8 @@ static LogicalResult computeInnerShape(TileBufConfigAttr cfg, Type elemTy,
   int32_t fr = 512;
   (void)readBLayoutI32(cfg.getBLayout(), bl);
   (void)readSLayoutI32(cfg.getSLayout(), sl);
-  if (auto attr = dyn_cast<IntegerAttr>(cfg.getSFractalSize())) fr = (int32_t)attr.getInt();
+  if (auto attr = dyn_cast<IntegerAttr>(cfg.getSFractalSize()))
+    fr = (int32_t)attr.getInt();
 
   boxed = (sl != 0);
   if (!boxed) {
@@ -3950,14 +8157,18 @@ static LogicalResult computeInnerShape(TileBufConfigAttr cfg, Type elemTy,
 
   int64_t elemBytes = -1;
   if (auto ft = elemTy.dyn_cast<FloatType>()) {
-    if (ft.isF16() || ft.isBF16()) elemBytes = 2;
-    else if (ft.isF32()) elemBytes = 4;
-    else if (ft.isF64()) elemBytes = 8;
+    if (ft.isF16() || ft.isBF16())
+      elemBytes = 2;
+    else if (ft.isF32())
+      elemBytes = 4;
+    else if (ft.isF64())
+      elemBytes = 8;
   } else if (auto it = elemTy.dyn_cast<IntegerType>()) {
     int64_t bytes = it.getWidth() / 8;
     elemBytes = bytes > 0 ? bytes : 1;
   }
-  if (elemBytes <= 0) return failure();
+  if (elemBytes <= 0)
+    return failure();
 
   if (fr == 1024) {
     innerRows = 16;
@@ -3985,6 +8196,8 @@ static LogicalResult computeInnerShape(TileBufConfigAttr cfg, Type elemTy,
 }
 
 mlir::LogicalResult mlir::pto::SubsetOp::verify() {
+  if (shouldBypassDecodedMemrefVerifier(getOperation()))
+    return success();
   auto srcTy = llvm::dyn_cast<TileBufType>(getSource().getType());
   auto dstTy = llvm::dyn_cast<TileBufType>(getResult().getType());
   if (!srcTy || !dstTy)
@@ -3993,13 +8206,14 @@ mlir::LogicalResult mlir::pto::SubsetOp::verify() {
     return emitOpError("expects rank-2 tilebuf for src/dst");
 
   auto cfg = srcTy.getConfigAttr();
-  if (!cfg) cfg = TileBufConfigAttr::getDefault(getContext());
+  if (!cfg)
+    cfg = TileBufConfigAttr::getDefault(getContext());
 
   int64_t innerRows = 1, innerCols = 1;
   bool boxed = false;
   int32_t bl = 0, sl = 0;
-  if (failed(computeInnerShape(cfg, srcTy.getElementType(), innerRows, innerCols,
-                               boxed, bl, sl)))
+  if (failed(computeInnerShape(cfg, srcTy.getElementType(), innerRows,
+                               innerCols, boxed, bl, sl)))
     return emitOpError("unsupported tile layout for subset");
 
   if (!boxed)
@@ -4017,7 +8231,8 @@ mlir::LogicalResult mlir::pto::SubsetOp::verify() {
     return emitOpError("subset sizes must be positive");
 
   if (sizeR % innerRows != 0 || sizeC % innerCols != 0)
-    return emitOpError("boxed layout subset sizes must be multiples of inner shape");
+    return emitOpError(
+        "boxed layout subset sizes must be multiples of inner shape");
 
   if (getOffsets().size() != 2)
     return emitOpError("boxed layout subset expects 2D offsets");
@@ -4030,29 +8245,32 @@ mlir::LogicalResult mlir::pto::SubsetOp::verify() {
     if (offR < 0)
       return emitOpError("subset offsets must be non-negative");
     if (offR % innerRows != 0)
-      return emitOpError("boxed layout subset offsets must be multiples of inner shape");
+      return emitOpError(
+          "boxed layout subset offsets must be multiples of inner shape");
   }
   if (offCConst) {
     if (offC < 0)
       return emitOpError("subset offsets must be non-negative");
     if (offC % innerCols != 0)
-      return emitOpError("boxed layout subset offsets must be multiples of inner shape");
+      return emitOpError(
+          "boxed layout subset offsets must be multiples of inner shape");
   }
 
   auto srcShape = srcTy.getShape();
-  if (srcShape.size() == 2 &&
-      srcShape[0] != ShapedType::kDynamic &&
+  if (srcShape.size() == 2 && srcShape[0] != ShapedType::kDynamic &&
       srcShape[1] != ShapedType::kDynamic) {
     if (bl == 0) {
       if (sizeC != srcShape[1])
         return emitOpError("boxed RowMajor subset must keep full cols");
       if (!offCConst || offC != 0)
-        return emitOpError("boxed RowMajor subset requires static col offset = 0");
+        return emitOpError(
+            "boxed RowMajor subset requires static col offset = 0");
     } else if (bl == 1) {
       if (sizeR != srcShape[0])
         return emitOpError("boxed ColMajor subset must keep full rows");
       if (!offRConst || offR != 0)
-        return emitOpError("boxed ColMajor subset requires static row offset = 0");
+        return emitOpError(
+            "boxed ColMajor subset requires static row offset = 0");
     }
   } else {
     return emitOpError("boxed layout subset requires static source shape");
@@ -4066,40 +8284,44 @@ mlir::LogicalResult mlir::pto::SubsetOp::verify() {
 
 using namespace mlir;
 using namespace mlir::pto;
- 
+
 // =============================================================================
 // Helper Functions
 // =============================================================================
- 
+
 static AddressSpace getAddressSpace(Value val) {
   auto type = llvm::dyn_cast<MemRefType>(val.getType());
-  if (!type) return AddressSpace::Zero; // Default
- 
+  if (!type)
+    return AddressSpace::Zero; // Default
+
   // 假设你的 AddressSpaceAttr 存储在 MemRef 的 memorySpace 中
   // 需要根据你的 getPTOAddressSpaceAttr 实现来调整
   auto attr = llvm::dyn_cast_or_null<AddressSpaceAttr>(type.getMemorySpace());
-  if (attr) return attr.getAddressSpace();
+  if (attr)
+    return attr.getAddressSpace();
   return AddressSpace::Zero;
 }
- 
+
 // =============================================================================
 // Side Effects Implementation
 // =============================================================================
- 
+
 // [Fix] 辅助函数：重载以支持 OpOperand* 和 OpResult，避免直接传 Value
- 
+
 // 针对操作数 (Operand) 的重载
-static void addEffect(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects,
-    OpOperand *operand, MemoryEffects::Effect *effect) {
+static void
+addEffect(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+              &effects,
+          OpOperand *operand, MemoryEffects::Effect *effect) {
   if (operand)
     effects.emplace_back(effect, operand, SideEffects::DefaultResource::get());
 }
- 
+
 // 针对结果 (Result) 的重载
-static void addEffect(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects,
-    OpResult result, MemoryEffects::Effect *effect) {
+static void
+addEffect(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+              &effects,
+          OpResult result, MemoryEffects::Effect *effect) {
   if (result)
     effects.emplace_back(effect, result, SideEffects::DefaultResource::get());
 }
@@ -4107,7 +8329,9 @@ static void addEffect(
 // === TLoadOp ===
 // Read: src, Write: dst
 // 针对 OpOperand* 的重载
-void TLoadOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+void TLoadOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   // [Fix] 单个操作数，直接取地址
   addEffect(effects, &getSrcMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getDstMutable(), MemoryEffects::Write::get());
@@ -4116,59 +8340,71 @@ void TLoadOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffec
 // === TAbsOp ===
 // Read: src, Write: dst
 void TAbsOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   addEffect(effects, &getSrcMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getDstMutable(), MemoryEffects::Write::get());
 }
 
 // === TStoreOp ===
 // Read: src, Write: dst (GM)
-void TStoreOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+void TStoreOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   addEffect(effects, &getSrcMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getDstMutable(), MemoryEffects::Write::get());
 }
 
 // === TMovOp ===
 // Read: src, Write: dst
-void TMovOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+void TMovOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   addEffect(effects, &getSrcMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getDstMutable(), MemoryEffects::Write::get());
 }
 
-#define PTO_ADD_READ(operand) addEffect(effects, &(operand), MemoryEffects::Read::get())
-#define PTO_ADD_WRITE(operand) addEffect(effects, &(operand), MemoryEffects::Write::get())
+#define PTO_ADD_READ(operand)                                                  \
+  addEffect(effects, &(operand), MemoryEffects::Read::get())
+#define PTO_ADD_WRITE(operand)                                                 \
+  addEffect(effects, &(operand), MemoryEffects::Write::get())
 
-#define PTO_DEFINE_UNARY_EFFECTS(OpClass, srcOperand, dstOperand)                    \
-  void OpClass::getEffects(                                                         \
-      SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) { \
-    PTO_ADD_READ(srcOperand);                                                       \
-    PTO_ADD_WRITE(dstOperand);                                                      \
+#define PTO_DEFINE_UNARY_EFFECTS(OpClass, srcOperand, dstOperand)              \
+  void OpClass::getEffects(                                                    \
+      SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>      \
+          &effects) {                                                          \
+    PTO_ADD_READ(srcOperand);                                                  \
+    PTO_ADD_WRITE(dstOperand);                                                 \
   }
 
-#define PTO_DEFINE_BINARY_EFFECTS(OpClass, lhsOperand, rhsOperand, dstOperand)       \
-  void OpClass::getEffects(                                                         \
-      SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) { \
-    PTO_ADD_READ(lhsOperand);                                                       \
-    PTO_ADD_READ(rhsOperand);                                                       \
-    PTO_ADD_WRITE(dstOperand);                                                      \
+#define PTO_DEFINE_BINARY_EFFECTS(OpClass, lhsOperand, rhsOperand, dstOperand) \
+  void OpClass::getEffects(                                                    \
+      SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>      \
+          &effects) {                                                          \
+    PTO_ADD_READ(lhsOperand);                                                  \
+    PTO_ADD_READ(rhsOperand);                                                  \
+    PTO_ADD_WRITE(dstOperand);                                                 \
   }
 
-#define PTO_DEFINE_TERNARY_EFFECTS(OpClass, op0, op1, op2, dstOperand)               \
-  void OpClass::getEffects(                                                         \
-      SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) { \
-    PTO_ADD_READ(op0);                                                              \
-    PTO_ADD_READ(op1);                                                              \
-    PTO_ADD_READ(op2);                                                              \
-    PTO_ADD_WRITE(dstOperand);                                                      \
+#define PTO_DEFINE_TERNARY_EFFECTS(OpClass, op0, op1, op2, dstOperand)         \
+  void OpClass::getEffects(                                                    \
+      SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>      \
+          &effects) {                                                          \
+    PTO_ADD_READ(op0);                                                         \
+    PTO_ADD_READ(op1);                                                         \
+    PTO_ADD_READ(op2);                                                         \
+    PTO_ADD_WRITE(dstOperand);                                                 \
   }
 
 void LoadScalarOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getPtrMutable());
 }
 
 void StoreScalarOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_WRITE(getPtrMutable());
 }
 
@@ -4176,7 +8412,8 @@ void StoreScalarOp::getEffects(
 
 // MGATHER: Read(mem, idx) -> Write(dst)
 void MGatherOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getMemMutable());
   PTO_ADD_READ(getIdxMutable());
   PTO_ADD_WRITE(getDstMutable());
@@ -4184,7 +8421,8 @@ void MGatherOp::getEffects(
 
 // MSCATTER: Read(src, idx) -> Write(mem)
 void MScatterOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getSrcMutable());
   PTO_ADD_READ(getIdxMutable());
   PTO_ADD_WRITE(getMemMutable());
@@ -4192,40 +8430,65 @@ void MScatterOp::getEffects(
 
 // TGETVAL: Read(src) -> scalar result
 void TGetValOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getSrcMutable());
 }
 
 // TSETVAL: Write(dst) (single element update)
 void TSetValOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_WRITE(getDstMutable());
 }
 
-// Elementwise + reductions: mostly PIPE_V tilebuf ops
-PTO_DEFINE_BINARY_EFFECTS(TAddOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
-PTO_DEFINE_TERNARY_EFFECTS(TAddCOp, getSrc0Mutable(), getSrc1Mutable(), getSrc2Mutable(), getDstMutable())
-PTO_DEFINE_UNARY_EFFECTS(TAddSOp, getSrcMutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TAddSCOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+// SET_VALIDSHAPE: update runtime valid row/col metadata on source tile
+// in-place.
+void SetValidShapeOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  PTO_ADD_WRITE(getSourceMutable());
+}
 
-PTO_DEFINE_BINARY_EFFECTS(TAndOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+// Elementwise + reductions: mostly PIPE_V tilebuf ops
+PTO_DEFINE_BINARY_EFFECTS(TAddOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
+PTO_DEFINE_TERNARY_EFFECTS(TAddCOp, getSrc0Mutable(), getSrc1Mutable(),
+                           getSrc2Mutable(), getDstMutable())
+PTO_DEFINE_UNARY_EFFECTS(TAddSOp, getSrcMutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TAddSCOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
+
+PTO_DEFINE_BINARY_EFFECTS(TAndOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TConcatOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TAndSOp, getSrcMutable(), getDstMutable())
 
 // TCI: Write(dst) (generates sequence)
 void TCIOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_WRITE(getDstMutable());
 }
 
-PTO_DEFINE_BINARY_EFFECTS(TCmpOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TCmpOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TCmpSOp, getSrcMutable(), getDstMutable())
 
 PTO_DEFINE_UNARY_EFFECTS(TColExpandOp, getSrcMutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TColExpandMulOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TColExpandMaxOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TColExpandMinOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TColMaxOp, getSrcMutable(), getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TColMinOp, getSrcMutable(), getDstMutable())
 
 void TColSumOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getSrcMutable());
   auto tmp = getTmpMutable();
   if (!tmp.empty()) {
@@ -4235,11 +8498,14 @@ void TColSumOp::getEffects(
 }
 
 PTO_DEFINE_UNARY_EFFECTS(TCvtOp, getSrcMutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TDivOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TDivOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
 
-// TDIVS has custom assembly format; conservatively treat first 2 operands as reads.
+// TDIVS has custom assembly format; conservatively treat first 2 operands as
+// reads.
 void TDivSOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getSrcMutable());
   PTO_ADD_READ(getScalarMutable());
   PTO_ADD_WRITE(getDstMutable());
@@ -4249,21 +8515,33 @@ PTO_DEFINE_UNARY_EFFECTS(TExpOp, getSrcMutable(), getDstMutable())
 
 // TEXPANDS: Write(dst) (broadcast scalar)
 void TExpandsOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_WRITE(getDstMutable());
 }
 
 // TEXTRACT: Read(src) -> Write(dst)
 void TExtractOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  PTO_ADD_READ(getSrcMutable());
+  PTO_ADD_WRITE(getDstMutable());
+}
+
+// TINSERT: Read(src) -> Write(dst)
+void TInsertOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getSrcMutable());
   PTO_ADD_WRITE(getDstMutable());
 }
 
 PTO_DEFINE_UNARY_EFFECTS(TFillPadOp, getSrcMutable(), getDstMutable())
+PTO_DEFINE_UNARY_EFFECTS(TFillPadExpandOp, getSrcMutable(), getDstMutable())
 
 void TGatherOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getSrcMutable());
   auto indices = getIndicesMutable();
   if (!indices.empty()) {
@@ -4272,19 +8550,24 @@ void TGatherOp::getEffects(
   PTO_ADD_WRITE(getDstMutable());
 }
 
-PTO_DEFINE_BINARY_EFFECTS(TGatherBOp, getSrcMutable(), getOffsetsMutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TGatherBOp, getSrcMutable(), getOffsetsMutable(),
+                          getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TLogOp, getSrcMutable(), getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TLReluOp, getSrcMutable(), getDstMutable())
 
-PTO_DEFINE_BINARY_EFFECTS(TMaxOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TMaxOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TMaxSOp, getSrcMutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TMinOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TMinOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TMinSOp, getSrcMutable(), getDstMutable())
 
-PTO_DEFINE_BINARY_EFFECTS(TMovFPOp, getSrcMutable(), getFpMutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TMovFPOp, getSrcMutable(), getFpMutable(),
+                          getDstMutable())
 
 void TMrgSortOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   for (auto &opnd : getSrcsMutable()) {
     PTO_ADD_READ(opnd);
   }
@@ -4297,97 +8580,182 @@ void TMrgSortOp::getEffects(
   }
 }
 
-PTO_DEFINE_BINARY_EFFECTS(TMulOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TMulOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TMulSOp, getSrc0Mutable(), getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TNegOp, getSrcMutable(), getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TNotOp, getSrcMutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TOrOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TOrOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TOrSOp, getSrcMutable(), getDstMutable())
 
-PTO_DEFINE_BINARY_EFFECTS(TPartAddOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TPartMaxOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TPartMinOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TPReluOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TPartAddOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TPartMaxOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TPartMinOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
+// TPRELU: Read(src0, src1) -> Write(tmp, dst)
+void TPReluOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  PTO_ADD_READ(getSrc0Mutable());
+  PTO_ADD_READ(getSrc1Mutable());
+  PTO_ADD_WRITE(getTmpMutable());
+  PTO_ADD_WRITE(getDstMutable());
+}
 
 PTO_DEFINE_UNARY_EFFECTS(TRecipOp, getSrcMutable(), getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TReluOp, getSrcMutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TRemOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TRemOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TRemSOp, getSrcMutable(), getDstMutable())
-PTO_DEFINE_UNARY_EFFECTS(TReshapeOp, getSrcMutable(), getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TRowExpandOp, getSrcMutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TRowExpandDivOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TRowExpandMulOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TRowExpandSubOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+
+void TRowExpandDivOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  PTO_ADD_READ(getSrc0Mutable());
+  PTO_ADD_READ(getSrc1Mutable());
+  auto tmp = getTmpMutable();
+  if (!tmp.empty())
+    PTO_ADD_WRITE(tmp[0]);
+  PTO_ADD_WRITE(getDstMutable());
+}
+
+void TRowExpandMulOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  PTO_ADD_READ(getSrc0Mutable());
+  PTO_ADD_READ(getSrc1Mutable());
+  auto tmp = getTmpMutable();
+  if (!tmp.empty())
+    PTO_ADD_WRITE(tmp[0]);
+  PTO_ADD_WRITE(getDstMutable());
+}
+
+void TRowExpandSubOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  PTO_ADD_READ(getSrc0Mutable());
+  PTO_ADD_READ(getSrc1Mutable());
+  auto tmp = getTmpMutable();
+  if (!tmp.empty())
+    PTO_ADD_WRITE(tmp[0]);
+  PTO_ADD_WRITE(getDstMutable());
+}
 
 // Row reductions use tmp scratch tile.
 void TRowMaxOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getSrcMutable());
   PTO_ADD_WRITE(getTmpMutable());
   PTO_ADD_WRITE(getDstMutable());
 }
 
 void TRowMinOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getSrcMutable());
   PTO_ADD_WRITE(getTmpMutable());
   PTO_ADD_WRITE(getDstMutable());
 }
 
 void TRowSumOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getSrcMutable());
   PTO_ADD_WRITE(getTmpMutable());
   PTO_ADD_WRITE(getDstMutable());
 }
 
 PTO_DEFINE_UNARY_EFFECTS(TRsqrtOp, getSrcMutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TScatterOp, getSrcMutable(), getIndexesMutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TScatterOp, getSrcMutable(), getIndexesMutable(),
+                          getDstMutable())
 
-// Select: Read(mask, src0, src1) -> Write(dst)
+// Select: Read(mask, src0, src1) -> Write(tmp, dst)
 void TSelOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getMaskMutable());
   PTO_ADD_READ(getSrc0Mutable());
   PTO_ADD_READ(getSrc1Mutable());
+  PTO_ADD_WRITE(getTmpMutable());
   PTO_ADD_WRITE(getDstMutable());
 }
 
-PTO_DEFINE_BINARY_EFFECTS(TSelSOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+// TSELS: Read(src0, src1) -> Write(tmp, dst)
+void TSelSOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  PTO_ADD_READ(getMaskMutable());
+  PTO_ADD_READ(getSrcMutable());
+  PTO_ADD_WRITE(getTmpMutable());
+  PTO_ADD_WRITE(getDstMutable());
+}
 
-PTO_DEFINE_BINARY_EFFECTS(TShlOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TShrOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TShlOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TShrOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TShlSOp, getSrcMutable(), getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TShrSOp, getSrcMutable(), getDstMutable())
 
-// TSORT32: Read(src) -> Write(dst, idx)
+// TSORT32: Read(src) -> Write(dst, idx [, tmp])
 void TSort32Op::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getSrcMutable());
   PTO_ADD_WRITE(getDstMutable());
   PTO_ADD_WRITE(getIdxMutable());
+  auto tmp = getTmpMutable();
+  if (!tmp.empty())
+    PTO_ADD_WRITE(tmp[0]);
 }
 
 PTO_DEFINE_UNARY_EFFECTS(TSqrtOp, getSrcMutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TSubOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
-PTO_DEFINE_TERNARY_EFFECTS(TSubCOp, getSrc0Mutable(), getSrc1Mutable(), getSrc2Mutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TSubOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
+PTO_DEFINE_TERNARY_EFFECTS(TSubCOp, getSrc0Mutable(), getSrc1Mutable(),
+                           getSrc2Mutable(), getDstMutable())
 PTO_DEFINE_UNARY_EFFECTS(TSubSOp, getSrcMutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TSubSCOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+PTO_DEFINE_BINARY_EFFECTS(TSubSCOp, getSrc0Mutable(), getSrc1Mutable(),
+                          getDstMutable())
 
-PTO_DEFINE_UNARY_EFFECTS(TXorSOp, getSrcMutable(), getDstMutable())
-PTO_DEFINE_BINARY_EFFECTS(TXorOp, getSrc0Mutable(), getSrc1Mutable(), getDstMutable())
+// TXORS: Read(src) -> Write(tmp, dst)
+void TXorSOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  PTO_ADD_READ(getSrcMutable());
+  PTO_ADD_WRITE(getTmpMutable());
+  PTO_ADD_WRITE(getDstMutable());
+}
+
+// TXOR: Read(src0, src1) -> Write(tmp?, dst)
+void TXorOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  PTO_ADD_READ(getSrc0Mutable());
+  PTO_ADD_READ(getSrc1Mutable());
+  PTO_ADD_WRITE(getTmpMutable());
+  PTO_ADD_WRITE(getDstMutable());
+}
 
 // TTRANS: Read(src) -> Write(tmp, dst)
 void TTransOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getSrcMutable());
   PTO_ADD_WRITE(getTmpMutable());
   PTO_ADD_WRITE(getDstMutable());
 }
 
 void TPrintOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   PTO_ADD_READ(getSrcMutable());
+  PTO_ADD_WRITE(getSrcMutable());
 }
 
 #undef PTO_DEFINE_TERNARY_EFFECTS
@@ -4398,7 +8766,9 @@ void TPrintOp::getEffects(
 
 // === TMatmulOp ===
 // Read: lhs, rhs, (bias), Write: dst
-void TMatmulOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+void TMatmulOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   // Singleton -> 直接取地址
   addEffect(effects, &getLhsMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getRhsMutable(), MemoryEffects::Read::get());
@@ -4407,7 +8777,9 @@ void TMatmulOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEff
 
 // === TMatmulAccOp ===
 // Read: acc_in, lhs, rhs, Write: dst
-void TMatmulAccOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+void TMatmulAccOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   addEffect(effects, &getAccInMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getLhsMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getRhsMutable(), MemoryEffects::Read::get());
@@ -4416,7 +8788,9 @@ void TMatmulAccOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<Memory
 
 // === TMatmulBiasOp ===
 // Read: a, b, bias, Write: dst
-void TMatmulBiasOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+void TMatmulBiasOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   addEffect(effects, &getAMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getBMutable(), MemoryEffects::Read::get());
   // 这里的 bias 是必选的 AnyType:$bias，所以是 Singleton
@@ -4426,7 +8800,9 @@ void TMatmulBiasOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<Memor
 
 // === TGemvOp ===
 // Read: lhs, rhs, Write: dst
-void TGemvOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+void TGemvOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   addEffect(effects, &getLhsMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getRhsMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getDstMutable(), MemoryEffects::Write::get());
@@ -4434,7 +8810,9 @@ void TGemvOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffec
 
 // === TGemvAccOp ===
 // Read: acc_in, lhs, rhs, Write: dst
-void TGemvAccOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+void TGemvAccOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   addEffect(effects, &getAccInMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getLhsMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getRhsMutable(), MemoryEffects::Read::get());
@@ -4443,7 +8821,9 @@ void TGemvAccOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEf
 
 // === TGemvBiasOp ===
 // Read: a, b, bias, Write: dst
-void TGemvBiasOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+void TGemvBiasOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   addEffect(effects, &getAMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getBMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getBiasMutable(), MemoryEffects::Read::get());
@@ -4451,7 +8831,9 @@ void TGemvBiasOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryE
 }
 
 // === TMatmulOp ===
-void TMatmulMxOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+void TMatmulMxOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   addEffect(effects, &getAMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getAScaleMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getBMutable(), MemoryEffects::Read::get());
@@ -4461,7 +8843,9 @@ void TMatmulMxOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryE
 
 // === TMatmulAccMxOp ===
 // Read: acc_in, lhs, rhs, Write: dst
-void TMatmulMxAccOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+void TMatmulMxAccOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   addEffect(effects, &getCInMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getAMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getAScaleMutable(), MemoryEffects::Read::get());
@@ -4472,7 +8856,9 @@ void TMatmulMxAccOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<Memo
 
 // === TMatmulBiasMxOp ===
 // Read: a, b, bias, Write: dst
-void TMatmulMxBiasOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
+void TMatmulMxBiasOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
   addEffect(effects, &getAMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getAScaleMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getBMutable(), MemoryEffects::Read::get());
@@ -4480,6 +8866,626 @@ void TMatmulMxBiasOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<Mem
   // 这里的 bias 是必选的 AnyType:$bias，所以是 Singleton
   addEffect(effects, &getBiasMutable(), MemoryEffects::Read::get());
   addEffect(effects, &getDstMutable(), MemoryEffects::Write::get());
+}
+
+static OpLibMatchDescriptor buildUnaryTileOpLibDesc(StringRef kind,
+                                                    StringRef opName, Value src,
+                                                    Value dst) {
+  OpLibMatchDescriptor desc;
+  desc.kind = kind.str();
+  desc.opName = opName.str();
+  desc.operands = {src, dst};
+  desc.operandRoles = {
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+  };
+  return desc;
+}
+
+static OpLibMatchDescriptor buildBinaryTileOpLibDesc(StringRef kind,
+                                                     StringRef opName,
+                                                     Value src0, Value src1,
+                                                     Value dst) {
+  OpLibMatchDescriptor desc;
+  desc.kind = kind.str();
+  desc.opName = opName.str();
+  desc.operands = {src0, src1, dst};
+  desc.operandRoles = {
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+  };
+  return desc;
+}
+
+static bool isSameTileShape(Type lhs, Type rhs) {
+  if (!isPTOShapedLike(lhs) || !isPTOShapedLike(rhs))
+    return false;
+  return getShapeVec(lhs) == getShapeVec(rhs);
+}
+
+static bool isRowBroadcastShapeForDst(Type srcTy, Type dstTy) {
+  if (!isPTOShapedLike(srcTy) || !isPTOShapedLike(dstTy))
+    return false;
+  SmallVector<int64_t> srcShape = getShapeVec(srcTy);
+  SmallVector<int64_t> dstShape = getShapeVec(dstTy);
+  if (srcShape.size() != 2 || dstShape.size() != 2)
+    return false;
+  return srcShape[0] == dstShape[0] && srcShape[1] == 1;
+}
+
+static FailureOr<OpLibMatchDescriptor>
+buildBroadcastRowBinaryOpLibDesc(StringRef opName, Value src0, Value src1,
+                                 Value dst) {
+  Type src0Ty = src0.getType();
+  Type src1Ty = src1.getType();
+  Type dstTy = dst.getType();
+  if (!isPTOShapedLike(src0Ty) || !isPTOShapedLike(src1Ty) ||
+      !isPTOShapedLike(dstTy))
+    return failure();
+  if (getElemTy(src0Ty) != getElemTy(src1Ty) ||
+      getElemTy(src0Ty) != getElemTy(dstTy))
+    return failure();
+
+  OpLibMatchDescriptor desc = buildBinaryTileOpLibDesc(
+      "l3_broadcast_row_binary_template", opName, src0, src1, dst);
+  const bool src0Full = isSameTileShape(src0Ty, dstTy);
+  const bool src1Full = isSameTileShape(src1Ty, dstTy);
+  const bool src0Row = isRowBroadcastShapeForDst(src0Ty, dstTy);
+  const bool src1Row = isRowBroadcastShapeForDst(src1Ty, dstTy);
+  if (src0Full && src1Row) {
+    desc.fullTilePos = 0;
+    desc.rowBroadcastPos = 1;
+    return desc;
+  }
+  if (src1Full && src0Row) {
+    desc.fullTilePos = 1;
+    desc.rowBroadcastPos = 0;
+    return desc;
+  }
+  // Some frontends materialize the row source as a full tile and rely on the
+  // op semantics to read only the first element of each row. Preserve the
+  // legacy src0/src1 order in that case so lowering can still instantiate the
+  // broadcast_row_binary template against the concrete full/full signature.
+  if (src0Full && src1Full) {
+    desc.fullTilePos = 0;
+    desc.rowBroadcastPos = 1;
+    return desc;
+  }
+  return failure();
+}
+
+static constexpr llvm::StringLiteral kCanonicalByteMaskContract =
+    "byte_mask_canonical_v1";
+
+static OpLibMatchDescriptor
+buildTileScalarOpLibDesc(StringRef kind, StringRef opName, Value src,
+                         Value scalar, Value dst, int64_t scalarPos = 1) {
+  OpLibMatchDescriptor desc;
+  desc.kind = kind.str();
+  desc.opName = opName.str();
+  desc.operands = {src, scalar, dst};
+  desc.operandRoles = {
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Scalar),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+  };
+  desc.scalarPos = scalarPos;
+  return desc;
+}
+
+static OpLibMatchDescriptor buildTernaryTileOpLibDesc(StringRef kind,
+                                                      StringRef opName,
+                                                      Value src0, Value src1,
+                                                      Value src2, Value dst) {
+  OpLibMatchDescriptor desc;
+  desc.kind = kind.str();
+  desc.opName = opName.str();
+  desc.operands = {src0, src1, src2, dst};
+  desc.operandRoles = {
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+  };
+  return desc;
+}
+
+static OpLibMatchDescriptor
+buildTernaryTileScalarOpLibDesc(StringRef kind, StringRef opName, Value src0,
+                                Value scalar, Value src1, Value dst,
+                                int64_t scalarPos = 1) {
+  OpLibMatchDescriptor desc;
+  desc.kind = kind.str();
+  desc.opName = opName.str();
+  desc.operands = {src0, scalar, src1, dst};
+  desc.operandRoles = {
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Scalar),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+  };
+  desc.scalarPos = scalarPos;
+  return desc;
+}
+
+static OpLibMatchDescriptor
+buildQuaternaryTileOpLibDesc(StringRef kind, StringRef opName, Value src0,
+                             Value src1, Value src2, Value dst) {
+  OpLibMatchDescriptor desc;
+  desc.kind = kind.str();
+  desc.opName = opName.str();
+  desc.operands = {src0, src1, src2, dst};
+  desc.operandRoles = {
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+  };
+  return desc;
+}
+
+static OpLibMatchDescriptor
+buildBinaryTileScalarOpLibDesc(StringRef kind, StringRef opName, Value src0,
+                               Value src1, Value scalar, Value dst,
+                               int64_t scalarPos = 2) {
+  OpLibMatchDescriptor desc;
+  desc.kind = kind.str();
+  desc.opName = opName.str();
+  desc.operands = {src0, src1, scalar, dst};
+  desc.operandRoles = {
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+      static_cast<int64_t>(OpLibArgRole::Scalar),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+  };
+  desc.scalarPos = scalarPos;
+  return desc;
+}
+
+static OpLibMatchDescriptor buildScalarExpandOpLibDesc(StringRef kind,
+                                                       StringRef opName,
+                                                       Value scalar,
+                                                       Value dst) {
+  OpLibMatchDescriptor desc;
+  desc.kind = kind.str();
+  desc.opName = opName.str();
+  desc.operands = {scalar, dst};
+  desc.operandRoles = {
+      static_cast<int64_t>(OpLibArgRole::Scalar),
+      static_cast<int64_t>(OpLibArgRole::Tile),
+  };
+  desc.scalarPos = 0;
+  return desc;
+}
+
+static FailureOr<OpLibMatchDescriptor>
+buildBinaryTileOpLibDescByElemType(StringRef floatKind, StringRef intKind,
+                                   StringRef opName, Value src0, Value src1,
+                                   Value dst) {
+  Type elemTy = getElemTy(src0.getType());
+  if (isa<FloatType>(elemTy))
+    return buildBinaryTileOpLibDesc(floatKind, opName, src0, src1, dst);
+  if (isa<IntegerType>(elemTy))
+    return buildBinaryTileOpLibDesc(intKind, opName, src0, src1, dst);
+  return failure();
+}
+
+static FailureOr<OpLibMatchDescriptor>
+buildTileScalarOpLibDescByElemType(StringRef floatKind, StringRef intKind,
+                                   StringRef opName, Value src, Value scalar,
+                                   Value dst) {
+  Type elemTy = getElemTy(src.getType());
+  if (isa<FloatType>(elemTy))
+    return buildTileScalarOpLibDesc(floatKind, opName, src, scalar, dst);
+  if (isa<IntegerType>(elemTy))
+    return buildTileScalarOpLibDesc(intKind, opName, src, scalar, dst);
+  return failure();
+}
+
+static FailureOr<OpLibMatchDescriptor>
+buildUnaryTileOpLibDescByElemType(StringRef floatKind, StringRef intKind,
+                                  StringRef opName, Value src, Value dst) {
+  Type elemTy = getElemTy(src.getType());
+  if (isa<FloatType>(elemTy))
+    return buildUnaryTileOpLibDesc(floatKind, opName, src, dst);
+  if (isa<IntegerType>(elemTy))
+    return buildUnaryTileOpLibDesc(intKind, opName, src, dst);
+  return failure();
+}
+
+FailureOr<OpLibMatchDescriptor> TAbsOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDesc("l3_float_unary_template", "tabs", getSrc(),
+                                 getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TAddOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDescByElemType(
+      "l3_float_binary_elementwise_template",
+      "l3_int_binary_elementwise_template", "tadd", getSrc0(), getSrc1(),
+      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TSubOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDescByElemType(
+      "l3_float_binary_elementwise_template",
+      "l3_int_binary_elementwise_template", "tsub", getSrc0(), getSrc1(),
+      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TMulOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDescByElemType(
+      "l3_float_binary_elementwise_template",
+      "l3_int_binary_elementwise_template", "tmul", getSrc0(), getSrc1(),
+      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TDivOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDescByElemType(
+      "l3_float_binary_elementwise_template",
+      "l3_int_binary_elementwise_template", "tdiv", getSrc0(), getSrc1(),
+      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TMaxOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDescByElemType(
+      "l3_float_binary_elementwise_template",
+      "l3_int_binary_elementwise_template", "tmax", getSrc0(), getSrc1(),
+      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TMinOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDescByElemType(
+      "l3_float_binary_elementwise_template",
+      "l3_int_binary_elementwise_template", "tmin", getSrc0(), getSrc1(),
+      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TPartAddOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDesc("l3_float_partial_binary_template",
+                                  "tpartadd", getSrc0(), getSrc1(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TPartMaxOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDesc("l3_float_partial_binary_template",
+                                  "tpartmax", getSrc0(), getSrc1(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TPartMinOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDesc("l3_float_partial_binary_template",
+                                  "tpartmin", getSrc0(), getSrc1(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TNegOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDescByElemType("l3_float_unary_template",
+                                           "l3_int_unary_template", "tneg",
+                                           getSrc(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TRecipOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDesc("l3_float_unary_template", "trecip", getSrc(),
+                                 getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TReluOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDescByElemType("l3_float_unary_template",
+                                           "l3_int_unary_template", "trelu",
+                                           getSrc(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TExpOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDesc("l3_float_unary_math_template", "texp",
+                                 getSrc(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TLogOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDesc("l3_float_unary_math_template", "tlog",
+                                 getSrc(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TSqrtOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDesc("l3_float_unary_math_template", "tsqrt",
+                                 getSrc(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TRsqrtOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDesc("l3_float_unary_math_template", "trsqrt",
+                                 getSrc(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TNotOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDesc("l3_int_unary_template", "tnot", getSrc(),
+                                 getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TAddSOp::getOpLibMatchDescriptor() {
+  return buildTileScalarOpLibDescByElemType(
+      "l3_float_tile_scalar_template",
+      "l3_int_tile_scalar_elementwise_template", "tadds", getSrc(), getScalar(),
+      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TSubSOp::getOpLibMatchDescriptor() {
+  return buildTileScalarOpLibDescByElemType(
+      "l3_float_tile_scalar_template",
+      "l3_int_tile_scalar_elementwise_template", "tsubs", getSrc(), getScalar(),
+      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TMulSOp::getOpLibMatchDescriptor() {
+  return buildTileScalarOpLibDescByElemType(
+      "l3_float_tile_scalar_template",
+      "l3_int_tile_scalar_elementwise_template", "tmuls", getSrc0(),
+      getScalar(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TDivSOp::getOpLibMatchDescriptor() {
+  auto descOr = buildTileScalarOpLibDescByElemType(
+      "l3_float_tile_scalar_template",
+      "l3_int_tile_scalar_elementwise_template", "tdivs", getSrc(), getScalar(),
+      getDst());
+  if (failed(descOr))
+    return failure();
+  OpLibMatchDescriptor desc = *descOr;
+  auto orderAttr = (*this)->getAttrOfType<StringAttr>("pto.tdivs.order");
+  if (!orderAttr)
+    return failure();
+  StringRef order = orderAttr.getValue();
+  if (order != "tile_scalar" && order != "scalar_tile")
+    return failure();
+  std::string requiredVariant = order.str();
+  desc.operandOrder = order.str();
+  Type elemTy = getElemTy(getSrc().getType());
+  if (elemTy.isF16())
+    requiredVariant += "_f16";
+  else if (auto intTy = dyn_cast<IntegerType>(elemTy);
+           intTy && intTy.getWidth() == 16)
+    requiredVariant += "_i16";
+  desc.requiredVariantId = requiredVariant;
+  return desc;
+}
+
+FailureOr<OpLibMatchDescriptor> TMaxSOp::getOpLibMatchDescriptor() {
+  return buildTileScalarOpLibDescByElemType(
+      "l3_float_tile_scalar_template",
+      "l3_int_tile_scalar_elementwise_template", "tmaxs", getSrc(), getScalar(),
+      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TMinSOp::getOpLibMatchDescriptor() {
+  return buildTileScalarOpLibDescByElemType(
+      "l3_float_tile_scalar_template",
+      "l3_int_tile_scalar_elementwise_template", "tmins", getSrc(), getScalar(),
+      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TAddCOp::getOpLibMatchDescriptor() {
+  return buildTernaryTileOpLibDesc("l3_float_ternary_tile_template", "taddc",
+                                   getSrc0(), getSrc1(), getSrc2(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TSubCOp::getOpLibMatchDescriptor() {
+  return buildTernaryTileOpLibDesc("l3_float_ternary_tile_template", "tsubc",
+                                   getSrc0(), getSrc1(), getSrc2(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TAddSCOp::getOpLibMatchDescriptor() {
+  return buildTernaryTileScalarOpLibDesc(
+      "l3_float_ternary_tile_scalar_template", "taddsc", getSrc0(), getScalar(),
+      getSrc1(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TSubSCOp::getOpLibMatchDescriptor() {
+  return buildTernaryTileScalarOpLibDesc(
+      "l3_float_ternary_tile_scalar_template", "tsubsc", getSrc0(), getScalar(),
+      getSrc1(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TLReluOp::getOpLibMatchDescriptor() {
+  return buildTileScalarOpLibDesc("l3_float_tile_scalar_template", "tlrelu",
+                                  getSrc(), getSlope(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TPReluOp::getOpLibMatchDescriptor() {
+  auto tmpITy = dyn_cast<IntegerType>(getElemTy(getTmp().getType()));
+  if (!tmpITy || tmpITy.getWidth() != 8)
+    return failure();
+  return buildBinaryTileOpLibDesc("l3_float_partial_binary_template", "tprelu",
+                                  getSrc0(), getSrc1(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TRemOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDescByElemType(
+      "l3_float_binary_elementwise_template",
+      "l3_int_binary_elementwise_template", "trem", getSrc0(), getSrc1(),
+      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TRemSOp::getOpLibMatchDescriptor() {
+  return buildTileScalarOpLibDescByElemType(
+      "l3_float_tile_scalar_template",
+      "l3_int_tile_scalar_elementwise_template", "trems", getSrc(), getScalar(),
+      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TCmpOp::getOpLibMatchDescriptor() {
+  auto dstITy = dyn_cast<IntegerType>(getElemTy(getDst().getType()));
+  if (!dstITy || dstITy.getWidth() != 8)
+    return failure();
+  OpLibMatchDescriptor desc = buildBinaryTileOpLibDesc(
+      "l3_cmp_tile_tile_template", "tcmp", getSrc0(), getSrc1(), getDst());
+  desc.maskContract = kCanonicalByteMaskContract.str();
+  if (auto cmpModeAttr = getCmpModeAttr())
+    desc.cmpMode = getOpLibCmpModeName(cmpModeAttr.getValue());
+  else
+    desc.cmpMode = "EQ";
+  return desc;
+}
+
+FailureOr<OpLibMatchDescriptor> TCmpSOp::getOpLibMatchDescriptor() {
+  auto dstITy = dyn_cast<IntegerType>(getElemTy(getDst().getType()));
+  if (!dstITy || dstITy.getWidth() != 8)
+    return failure();
+  OpLibMatchDescriptor desc = buildTileScalarOpLibDesc(
+      "l3_cmp_tile_scalar_template", "tcmps", getSrc(), getScalar(), getDst());
+  desc.maskContract = kCanonicalByteMaskContract.str();
+  if (auto cmpModeAttr = getCmpModeAttr())
+    desc.cmpMode = getOpLibCmpModeName(cmpModeAttr.getValue());
+  else
+    desc.cmpMode = "EQ";
+  return desc;
+}
+
+FailureOr<OpLibMatchDescriptor> TSelOp::getOpLibMatchDescriptor() {
+  auto maskITy = dyn_cast<IntegerType>(getElemTy(getMask().getType()));
+  if (!maskITy || maskITy.getWidth() != 8)
+    return failure();
+  return buildQuaternaryTileOpLibDesc("l3_select_mask_template", "tsel",
+                                      getMask(), getSrc0(), getSrc1(),
+                                      getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TSelSOp::getOpLibMatchDescriptor() {
+  // The rebased PTO IR keeps the upstream DPS signature
+  //   tsels(mask, src, tmp, scalar) -> dst
+  // while the branch-local level3 select-scalar templates still model the
+  // older two-tile-plus-scalar contract. Returning failure here avoids
+  // selecting an incompatible oplib instance during the cleanup rewrite.
+  return failure();
+}
+
+FailureOr<OpLibMatchDescriptor> TAndOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDesc("l3_int_binary_elementwise_template", "tand",
+                                  getSrc0(), getSrc1(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TOrOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDesc("l3_int_binary_elementwise_template", "tor",
+                                  getSrc0(), getSrc1(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TXorOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDesc("l3_int_binary_elementwise_template", "txor",
+                                  getSrc0(), getSrc1(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TShlOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDesc("l3_int_binary_elementwise_template", "tshl",
+                                  getSrc0(), getSrc1(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TShrOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDesc("l3_int_binary_elementwise_template", "tshr",
+                                  getSrc0(), getSrc1(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TAndSOp::getOpLibMatchDescriptor() {
+  return buildTileScalarOpLibDesc("l3_int_tile_scalar_elementwise_template",
+                                  "tands", getSrc(), getScalar(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TOrSOp::getOpLibMatchDescriptor() {
+  return buildTileScalarOpLibDesc("l3_int_tile_scalar_elementwise_template",
+                                  "tors", getSrc(), getScalar(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TXorSOp::getOpLibMatchDescriptor() {
+  return buildTileScalarOpLibDesc("l3_int_tile_scalar_elementwise_template",
+                                  "txors", getSrc(), getScalar(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TShlSOp::getOpLibMatchDescriptor() {
+  return buildTileScalarOpLibDesc("l3_int_tile_scalar_elementwise_template",
+                                  "tshls", getSrc(), getScalar(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TShrSOp::getOpLibMatchDescriptor() {
+  return buildTileScalarOpLibDesc("l3_int_tile_scalar_elementwise_template",
+                                  "tshrs", getSrc(), getScalar(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TRowSumOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDesc("l3_reduce_row_template", "trowsum", getSrc(),
+                                  getTmp(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TRowMaxOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDesc("l3_reduce_row_template", "trowmax", getSrc(),
+                                  getTmp(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TRowMinOp::getOpLibMatchDescriptor() {
+  return buildBinaryTileOpLibDesc("l3_reduce_row_template", "trowmin", getSrc(),
+                                  getTmp(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TColMaxOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDesc("l3_reduce_col_template", "tcolmax", getSrc(),
+                                 getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TColMinOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDesc("l3_reduce_col_template", "tcolmin", getSrc(),
+                                 getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TColSumOp::getOpLibMatchDescriptor() {
+  Value tmp = getTmp();
+  if (!tmp)
+    return failure();
+  OpLibMatchDescriptor desc = buildBinaryTileOpLibDesc(
+      "l3_reduce_colsum_template", "tcolsum", getSrc(), tmp, getDst());
+  desc.isBinary = getIsBinary();
+  desc.requiredVariantId = getIsBinary() ? "binary" : "linear";
+  return desc;
+}
+
+FailureOr<OpLibMatchDescriptor> TRowExpandOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDesc("l3_broadcast_row_template", "trowexpand",
+                                 getSrc(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TColExpandOp::getOpLibMatchDescriptor() {
+  return buildUnaryTileOpLibDesc("l3_broadcast_col_template", "tcolexpand",
+                                 getSrc(), getDst());
+}
+
+FailureOr<OpLibMatchDescriptor> TRowExpandMulOp::getOpLibMatchDescriptor() {
+  auto descOr = buildBroadcastRowBinaryOpLibDesc("trowexpandmul", getSrc0(),
+                                                 getSrc1(), getDst());
+  if (failed(descOr)) {
+    emitOpError("broadcast_row_binary family requires at least one dst-shaped "
+                "input and a row-source operand before template matching");
+    return failure();
+  }
+  return *descOr;
+}
+
+FailureOr<OpLibMatchDescriptor> TRowExpandDivOp::getOpLibMatchDescriptor() {
+  auto descOr = buildBroadcastRowBinaryOpLibDesc("trowexpanddiv", getSrc0(),
+                                                 getSrc1(), getDst());
+  if (failed(descOr)) {
+    emitOpError("broadcast_row_binary family requires at least one dst-shaped "
+                "input and a row-source operand before template matching");
+    return failure();
+  }
+  return *descOr;
+}
+
+FailureOr<OpLibMatchDescriptor> TRowExpandSubOp::getOpLibMatchDescriptor() {
+  auto descOr = buildBroadcastRowBinaryOpLibDesc("trowexpandsub", getSrc0(),
+                                                 getSrc1(), getDst());
+  if (failed(descOr)) {
+    emitOpError("broadcast_row_binary family requires at least one dst-shaped "
+                "input and a row-source operand before template matching");
+    return failure();
+  }
+  return *descOr;
+}
+
+FailureOr<OpLibMatchDescriptor> TExpandsOp::getOpLibMatchDescriptor() {
+  return buildScalarExpandOpLibDesc("l3_scalar_expand_template", "texpands",
+                                    getScalar(), getDst());
 }
 
 // [Include 必须放在最后]

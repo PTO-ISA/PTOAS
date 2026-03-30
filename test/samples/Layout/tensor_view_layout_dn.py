@@ -1,3 +1,11 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
 """
 Explicit tensor_view layout sample (DN).
 
@@ -20,13 +28,15 @@ def build_module():
         pto.register_dialect(ctx, load=True)
 
         f32 = builtin.F32Type.get()
-        mat = pto.AddressSpaceAttr.get(pto.AddressSpace.MAT, ctx)
+        vec = pto.AddressSpaceAttr.get(pto.AddressSpace.VEC, ctx)
+        bl = pto.BLayoutAttr.get(pto.BLayout.ColMajor, ctx)
+        sl = pto.SLayoutAttr.get(pto.SLayout.NoneBox, ctx)
+        pd = pto.PadValueAttr.get(pto.PadValue.Null, ctx)
+        cfg = pto.TileBufConfigAttr.get(bl, sl, pto.TileConfig.fractalABSize, pd, ctx)
 
-        tensor_view_ty = pto.TensorViewType.get([1, 1, 16, 1024, 1024], f32)
-        part_view_ty = pto.PartitionTensorViewType.get([1, 1, 16, 16, 16], f32)
-        tile_buf_ty = pto.TileBufType.get(
-            [256, 16], f32, mat, [256, 16], pto.TileBufConfigAttr.get_default(ctx)
-        )
+        tensor_view_ty = pto.TensorViewType.get(2, f32, ctx)
+        part_view_ty = pto.PartitionTensorViewType.get([16, 1], f32, ctx)
+        tile_buf_ty = pto.TileBufType.get([16, 1], f32, vec, [16, 1], cfg, ctx)
 
         ptr_f32 = pto.PtrType.get(f32)
         layout_dn = pto.LayoutAttr.get(pto.Layout.DN, ctx)
@@ -38,9 +48,11 @@ def build_module():
             def run(src, dst):
                 c0 = idx(0)
 
-                shape = [idx(1), idx(1), idx(16), idx(1024), idx(1024)]
-                # Keep the same stride pattern as the existing 5D partition sample.
-                strides = [idx(1048576), idx(1048576), idx(1048576), idx(1024), idx(1)]
+                c1 = idx(1)
+                c16 = idx(16)
+                shape = [c16, c1]
+                # DN for (16 x 1): addr(r, c) = base + r*1 + c*rows.
+                strides = [c1, c1]
 
                 src_view = pto.MakeTensorViewOp(
                     tensor_view_ty, src, shape, strides, layout=layout_dn
@@ -48,8 +60,8 @@ def build_module():
                 src_part = pto.PartitionViewOp(
                     part_view_ty,
                     src_view,
-                    offsets=[c0, c0, c0, c0, c0],
-                    sizes=[idx(1), idx(1), idx(16), idx(16), idx(16)],
+                    offsets=[c0, c0],
+                    sizes=[c16, c1],
                 ).result
 
                 tile = pto.AllocTileOp(tile_buf_ty).result
@@ -61,8 +73,8 @@ def build_module():
                 dst_part = pto.PartitionViewOp(
                     part_view_ty,
                     dst_view,
-                    offsets=[c0, c0, c0, c0, c0],
-                    sizes=[idx(1), idx(1), idx(16), idx(16), idx(16)],
+                    offsets=[c0, c0],
+                    sizes=[c16, c1],
                 ).result
 
                 pto.TStoreOp(None, tile, dst_part)
@@ -73,4 +85,3 @@ def build_module():
 
 if __name__ == "__main__":
     print(build_module())
-

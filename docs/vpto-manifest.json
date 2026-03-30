@@ -1,0 +1,2218 @@
+{
+  "schema_version": "pto_vpto_manifest/v1",
+  "base_spec": "docs/vpto-spec.md",
+  "generated_from": {
+    "pto_td": "include/PTO/IR/PTOOps.td",
+    "vpto_td": "include/PTO/IR/VPTOOps.td",
+    "spec": "docs/vpto-spec.md",
+    "note": "Spec aliases normalize v-prefixed predicate names and pipe_barrier to current in-tree PTO mnemonics."
+  },
+  "ops": [
+    {
+      "mnemonic": "castptr",
+      "family": "pointer_utility",
+      "pipeline": "boundary",
+      "domain": "pointer",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "pto-vpto-ptr-boundary",
+      "operand_shape": "buffer_like + element type/memory space",
+      "result_shape": "ptr",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/PTOOps.td",
+      "td_def": "CastPtrOp"
+    },
+    {
+      "mnemonic": "addptr",
+      "family": "pointer_utility",
+      "pipeline": "boundary",
+      "domain": "pointer",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "pto-vpto-ptr-boundary",
+      "operand_shape": "ptr + index",
+      "result_shape": "ptr",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/PTOOps.td",
+      "td_def": "AddPtrOp"
+    },
+    {
+      "mnemonic": "set_flag",
+      "family": "sync_control",
+      "pipeline": "sync",
+      "domain": "control",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "pipe attrs + event attr",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/PTOOps.td",
+      "td_def": "SetFlagOp"
+    },
+    {
+      "mnemonic": "wait_flag",
+      "family": "sync_control",
+      "pipeline": "sync",
+      "domain": "control",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "pipe attrs + event attr",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/PTOOps.td",
+      "td_def": "WaitFlagOp"
+    },
+    {
+      "mnemonic": "barrier",
+      "family": "sync_control",
+      "pipeline": "sync",
+      "domain": "control",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "pipe attrs",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "pipe_barrier"
+      ],
+      "declared_in": "include/PTO/IR/PTOOps.td",
+      "td_def": "BarrierOp"
+    },
+    {
+      "mnemonic": "get_buf",
+      "family": "sync_control",
+      "pipeline": "sync",
+      "domain": "control",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "pipe attrs + scalar count",
+      "result_shape": "ptr",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/PTOOps.td",
+      "td_def": "GetBufOp"
+    },
+    {
+      "mnemonic": "rls_buf",
+      "family": "sync_control",
+      "pipeline": "sync",
+      "domain": "control",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "pipe attrs + ptr",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/PTOOps.td",
+      "td_def": "RlsBufOp"
+    },
+    {
+      "mnemonic": "set_loop2_stride_outtoub",
+      "family": "copy_programming",
+      "pipeline": "sync",
+      "domain": "control",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "i64 config scalars",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_SetLoop2StrideOutToUbOp"
+    },
+    {
+      "mnemonic": "set_loop1_stride_outtoub",
+      "family": "copy_programming",
+      "pipeline": "sync",
+      "domain": "control",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "i64 config scalars",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_SetLoop1StrideOutToUbOp"
+    },
+    {
+      "mnemonic": "set_loop_size_outtoub",
+      "family": "copy_programming",
+      "pipeline": "sync",
+      "domain": "control",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "i64 config scalars",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_SetLoopSizeOutToUbOp"
+    },
+    {
+      "mnemonic": "set_loop2_stride_ubtoout",
+      "family": "copy_programming",
+      "pipeline": "sync",
+      "domain": "control",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "i64 config scalars",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_SetLoop2StrideUbToOutOp"
+    },
+    {
+      "mnemonic": "set_loop1_stride_ubtoout",
+      "family": "copy_programming",
+      "pipeline": "sync",
+      "domain": "control",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "i64 config scalars",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_SetLoop1StrideUbToOutOp"
+    },
+    {
+      "mnemonic": "set_loop_size_ubtoout",
+      "family": "copy_programming",
+      "pipeline": "sync",
+      "domain": "control",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "i64 config scalars",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_SetLoopSizeUbToOutOp"
+    },
+    {
+      "mnemonic": "copy_gm_to_ubuf",
+      "family": "copy_transfer",
+      "pipeline": "dma",
+      "domain": "gm-ub",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "ptrs + scalar copy config",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_CopyGmToUbufOp"
+    },
+    {
+      "mnemonic": "copy_ubuf_to_ubuf",
+      "family": "copy_transfer",
+      "pipeline": "dma",
+      "domain": "gm-ub",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "ptrs + scalar copy config",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_CopyUbufToUbufOp"
+    },
+    {
+      "mnemonic": "copy_ubuf_to_gm",
+      "family": "copy_transfer",
+      "pipeline": "dma",
+      "domain": "gm-ub",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "ptrs + scalar copy config",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_CopyUbufToGmOp"
+    },
+    {
+      "mnemonic": "vlds",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VldsOp"
+    },
+    {
+      "mnemonic": "vldas",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index",
+      "result_shape": "align",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VldasOp"
+    },
+    {
+      "mnemonic": "vldus",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index + align",
+      "result_shape": "vector + align + updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VldusOp"
+    },
+    {
+      "mnemonic": "plds",
+      "family": "predicate_load_store",
+      "pipeline": "predicate",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ mask/align/dist)",
+      "result_shape": "mask / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vplds"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PldsOp"
+    },
+    {
+      "mnemonic": "pld",
+      "family": "predicate_load_store",
+      "pipeline": "predicate",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ mask/align/dist)",
+      "result_shape": "mask / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpld"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PldOp"
+    },
+    {
+      "mnemonic": "pldi",
+      "family": "predicate_load_store",
+      "pipeline": "predicate",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ mask/align/dist)",
+      "result_shape": "mask / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpldi"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PldiOp"
+    },
+    {
+      "mnemonic": "vldx2",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_Vldx2Op"
+    },
+    {
+      "mnemonic": "vgather2",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_Vgather2Op"
+    },
+    {
+      "mnemonic": "vgatherb",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VgatherbOp"
+    },
+    {
+      "mnemonic": "vgather2_bc",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_Vgather2BcOp"
+    },
+    {
+      "mnemonic": "vsld",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VsldOp"
+    },
+    {
+      "mnemonic": "vsldb",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VsldbOp"
+    },
+    {
+      "mnemonic": "vbr",
+      "family": "materialization",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "scalar / scalar+attrs",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VbrOp"
+    },
+    {
+      "mnemonic": "vdup",
+      "family": "materialization",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "scalar / scalar+attrs",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VdupOp"
+    },
+    {
+      "mnemonic": "pset_b8",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpset_b8"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PsetB8Op"
+    },
+    {
+      "mnemonic": "pset_b16",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpset_b16"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PsetB16Op"
+    },
+    {
+      "mnemonic": "pset_b32",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpset_b32"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PsetB32Op"
+    },
+    {
+      "mnemonic": "pge_b8",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpge_b8"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PgeB8Op"
+    },
+    {
+      "mnemonic": "pge_b16",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpge_b16"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PgeB16Op"
+    },
+    {
+      "mnemonic": "pge_b32",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpge_b32"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PgeB32Op"
+    },
+    {
+      "mnemonic": "ppack",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vppack"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PpackOp"
+    },
+    {
+      "mnemonic": "punpack",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpunpack"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PunpackOp"
+    },
+    {
+      "mnemonic": "vabs",
+      "family": "unary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VabsOp"
+    },
+    {
+      "mnemonic": "vexp",
+      "family": "unary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VexpOp"
+    },
+    {
+      "mnemonic": "vln",
+      "family": "unary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VlnOp"
+    },
+    {
+      "mnemonic": "vsqrt",
+      "family": "unary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VsqrtOp"
+    },
+    {
+      "mnemonic": "vrec",
+      "family": "unary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VrecOp"
+    },
+    {
+      "mnemonic": "vrelu",
+      "family": "unary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VreluOp"
+    },
+    {
+      "mnemonic": "vnot",
+      "family": "unary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VnotOp"
+    },
+    {
+      "mnemonic": "vcadd",
+      "family": "unary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VcaddOp"
+    },
+    {
+      "mnemonic": "vcmax",
+      "family": "unary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VcmaxOp"
+    },
+    {
+      "mnemonic": "vcmin",
+      "family": "unary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VcminOp"
+    },
+    {
+      "mnemonic": "vbcnt",
+      "family": "unary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VbcntOp"
+    },
+    {
+      "mnemonic": "vcls",
+      "family": "unary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VclsOp"
+    },
+    {
+      "mnemonic": "vadd",
+      "family": "binary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VaddOp"
+    },
+    {
+      "mnemonic": "vsub",
+      "family": "binary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VsubOp"
+    },
+    {
+      "mnemonic": "vmul",
+      "family": "binary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VmulOp"
+    },
+    {
+      "mnemonic": "vdiv",
+      "family": "binary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VdivOp"
+    },
+    {
+      "mnemonic": "vmax",
+      "family": "binary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VmaxOp"
+    },
+    {
+      "mnemonic": "vmin",
+      "family": "binary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VminOp"
+    },
+    {
+      "mnemonic": "vand",
+      "family": "binary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VandOp"
+    },
+    {
+      "mnemonic": "vor",
+      "family": "binary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VorOp"
+    },
+    {
+      "mnemonic": "vxor",
+      "family": "binary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VxorOp"
+    },
+    {
+      "mnemonic": "vshl",
+      "family": "binary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VshlOp"
+    },
+    {
+      "mnemonic": "vshr",
+      "family": "binary_vector",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + vector + mask",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VshrOp"
+    },
+    {
+      "mnemonic": "vmuls",
+      "family": "vec_scalar",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + scalar",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VmulsOp"
+    },
+    {
+      "mnemonic": "vadds",
+      "family": "vec_scalar",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + scalar",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VaddsOp"
+    },
+    {
+      "mnemonic": "vmaxs",
+      "family": "vec_scalar",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + scalar",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VmaxsOp"
+    },
+    {
+      "mnemonic": "vmins",
+      "family": "vec_scalar",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + scalar",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VminsOp"
+    },
+    {
+      "mnemonic": "vlrelu",
+      "family": "vec_scalar",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + scalar",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VlreluOp"
+    },
+    {
+      "mnemonic": "vshls",
+      "family": "vec_scalar",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + scalar",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VshlsOp"
+    },
+    {
+      "mnemonic": "vshrs",
+      "family": "vec_scalar",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector + scalar",
+      "result_shape": "vector",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VshrsOp"
+    },
+    {
+      "mnemonic": "vaddc",
+      "family": "carry_compare_select",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector/mask mixed operands",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VaddcOp"
+    },
+    {
+      "mnemonic": "vsubc",
+      "family": "carry_compare_select",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector/mask mixed operands",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VsubcOp"
+    },
+    {
+      "mnemonic": "vaddcs",
+      "family": "carry_compare_select",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector/mask mixed operands",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VaddcsOp"
+    },
+    {
+      "mnemonic": "vsubcs",
+      "family": "carry_compare_select",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector/mask mixed operands",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VsubcsOp"
+    },
+    {
+      "mnemonic": "vsel",
+      "family": "carry_compare_select",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector/mask mixed operands",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VselOp"
+    },
+    {
+      "mnemonic": "vselr",
+      "family": "carry_compare_select",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector/mask mixed operands",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VselrOp"
+    },
+    {
+      "mnemonic": "vselrv2",
+      "family": "carry_compare_select",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector/mask mixed operands",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_Vselrv2Op"
+    },
+    {
+      "mnemonic": "vcmp",
+      "family": "carry_compare_select",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector/mask mixed operands",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VcmpOp"
+    },
+    {
+      "mnemonic": "vcmps",
+      "family": "carry_compare_select",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector/mask mixed operands",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VcmpsOp"
+    },
+    {
+      "mnemonic": "pnot",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpnot"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PnotOp"
+    },
+    {
+      "mnemonic": "psel",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpsel"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PselOp"
+    },
+    {
+      "mnemonic": "pdintlv_b8",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpdintlv_b8"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PdintlvB8Op"
+    },
+    {
+      "mnemonic": "pintlv_b16",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpintlv_b16"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PintlvB16Op"
+    },
+    {
+      "mnemonic": "vintlv",
+      "family": "pairing_interleave",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector or mask pairs",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VintlvOp"
+    },
+    {
+      "mnemonic": "vdintlv",
+      "family": "pairing_interleave",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector or mask pairs",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VdintlvOp"
+    },
+    {
+      "mnemonic": "vintlvv2",
+      "family": "pairing_interleave",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector or mask pairs",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_Vintlvv2Op"
+    },
+    {
+      "mnemonic": "vdintlvv2",
+      "family": "pairing_interleave",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector or mask pairs",
+      "result_shape": "vector and/or mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_Vdintlvv2Op"
+    },
+    {
+      "mnemonic": "vtrc",
+      "family": "conversion_index_sort",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector/pointer/scalar mixed operands",
+      "result_shape": "vector / none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VtrcOp"
+    },
+    {
+      "mnemonic": "vcvt",
+      "family": "conversion_index_sort",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector/pointer/scalar mixed operands",
+      "result_shape": "vector / none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VcvtOp"
+    },
+    {
+      "mnemonic": "vci",
+      "family": "conversion_index_sort",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector/pointer/scalar mixed operands",
+      "result_shape": "vector / none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VciOp"
+    },
+    {
+      "mnemonic": "vbitsort",
+      "family": "conversion_index_sort",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "destination/source/index buffers + repeat count",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VbitsortOp"
+    },
+    {
+      "mnemonic": "vmrgsort4",
+      "family": "conversion_index_sort",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "destination + 4 source buffers + scalars",
+      "result_shape": "none",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_Vmrgsort4Op"
+    },
+    {
+      "mnemonic": "vmull",
+      "family": "extended_arithmetic",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector operands (+ mask)",
+      "result_shape": "vector or vector pair",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VmullOp"
+    },
+    {
+      "mnemonic": "vmula",
+      "family": "extended_arithmetic",
+      "pipeline": "vector",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "vector operands (+ mask)",
+      "result_shape": "vector or vector pair",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VmulaOp"
+    },
+    {
+      "mnemonic": "vsts",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VstsOp"
+    },
+    {
+      "mnemonic": "vscatter",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VscatterOp"
+    },
+    {
+      "mnemonic": "vsts_pred",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "spec_only",
+      "spec_aliases": [],
+      "declared_in": null,
+      "td_def": null
+    },
+    {
+      "mnemonic": "psts",
+      "family": "predicate_load_store",
+      "pipeline": "predicate",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ mask/align/dist)",
+      "result_shape": "mask / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpsts"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PstsOp"
+    },
+    {
+      "mnemonic": "pst",
+      "family": "predicate_load_store",
+      "pipeline": "predicate",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ mask/align/dist)",
+      "result_shape": "mask / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpst"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PstOp"
+    },
+    {
+      "mnemonic": "psti",
+      "family": "predicate_load_store",
+      "pipeline": "predicate",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ mask/align/dist)",
+      "result_shape": "mask / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpsti"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PstiOp"
+    },
+    {
+      "mnemonic": "vsst",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VsstOp"
+    },
+    {
+      "mnemonic": "vstx2",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_Vstx2Op"
+    },
+    {
+      "mnemonic": "vsstb",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VsstbOp"
+    },
+    {
+      "mnemonic": "vsta",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VstaOp"
+    },
+    {
+      "mnemonic": "vstas",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VstasOp"
+    },
+    {
+      "mnemonic": "vstar",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VstarOp"
+    },
+    {
+      "mnemonic": "pstu",
+      "family": "predicate_load_store",
+      "pipeline": "predicate",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "align + mask + buffer_like",
+      "result_shape": "align + updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [
+        "vpstu"
+      ],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PstuOp"
+    },
+    {
+      "mnemonic": "vstu",
+      "family": "stateful_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "align + index + vector + buffer_like + mode",
+      "result_shape": "align + index",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VstuOp"
+    },
+    {
+      "mnemonic": "vstus",
+      "family": "stateful_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "align + i32 + vector + buffer_like + mode",
+      "result_shape": "align + updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VstusOp"
+    },
+    {
+      "mnemonic": "vstur",
+      "family": "stateful_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "align + vector + buffer_like + mode",
+      "result_shape": "align",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VsturOp"
+    },
+    {
+      "mnemonic": "vlds_post",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VldsPostOp"
+    },
+    {
+      "mnemonic": "uvld",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "pto-vpto-expand-bridge-ops",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_UvldOp"
+    },
+    {
+      "mnemonic": "plt_b8",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PltB8Op"
+    },
+    {
+      "mnemonic": "plt_b16",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PltB16Op"
+    },
+    {
+      "mnemonic": "plt_b32",
+      "family": "predicate_materialization",
+      "pipeline": "predicate",
+      "domain": "register",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "attrs or mask operands",
+      "result_shape": "mask",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_PltB32Op"
+    },
+    {
+      "mnemonic": "vsts_post",
+      "family": "vector_load_store",
+      "pipeline": "vector",
+      "domain": "ubuf",
+      "arch_availability": {
+        "a2": "planned",
+        "a3": "planned",
+        "a5": "reference"
+      },
+      "lowering_hook": "vpto-direct-emitter",
+      "operand_shape": "buffer_like + index (+ align/mask/dist)",
+      "result_shape": "vector / align / updated buffer",
+      "required_types": "see TD verifier + docs/vpto-spec.md",
+      "status": "implemented",
+      "spec_aliases": [],
+      "declared_in": "include/PTO/IR/VPTOOps.td",
+      "td_def": "PTO_VstsPostOp"
+    }
+  ]
+}

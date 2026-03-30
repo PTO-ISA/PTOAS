@@ -8,12 +8,13 @@
 
 #include "PTOPlanMemory.h"
 
+#include "AllocToPointerCast.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Transforms/DialectConversion.h"
-#include "AllocToPointerCast.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 
 #define DEBUG_TYPE "pto-plan-memory"
@@ -31,9 +32,15 @@ using namespace pto;
 
 namespace {
 
+llvm::cl::opt<bool> planMemoryDebug(
+    "pto-plan-memory-debug",
+    llvm::cl::desc("Enable verbose debug logging for PTO plan-memory pass"),
+    llvm::cl::init(false));
+
 // bool isReusableCastOp(pto::VCastOp &castOp, Value output, Value input) {
 //   auto rank = dyn_cast<MemRefType>(output.getType()).getRank();
-//   if (rank > 1 || !isLastDimContiguous(output) || !isLastDimContiguous(input)) {
+//   if (rank > 1 || !isLastDimContiguous(output) ||
+//   !isLastDimContiguous(input)) {
 //     // can only reuse 1d cast library
 //     return false;
 //   }
@@ -78,7 +85,7 @@ void MemLivenessAnalysis::build() {
   RecursionIR(&funcRegion, live);
   // the lifetime of the buffer.
   GenerateBufferLife();
-  //InitializeInplacePairList();
+  // InitializeInplacePairList();
 }
 
 bool MemLivenessAnalysis::isLocalMemPlan() const {
@@ -97,6 +104,9 @@ void MemLivenessAnalysis::RecursionIR(Region *region, Liveness live) {
       return WalkResult::skip();
     } else if (auto forOp = dyn_cast<scf::ForOp>(op)) {
       RecursiveForOp(forOp, live);
+      return WalkResult::skip();
+    } else if (auto fusionRegion = dyn_cast<pto::FusionRegionOp>(op)) {
+      RecursiveFusionRegionOp(fusionRegion, live);
       return WalkResult::skip();
     }
 
@@ -117,15 +127,11 @@ void MemLivenessAnalysis::RecursionIR(Region *region, Liveness live) {
       }
       UpdateOpBufferInfo(op, op->getResults());
       return WalkResult::advance();
-    // } else if (isGlobalWorkSpaceMemPlan() &&
-    //            dyn_cast<bishengir::memref_ext::AllocWorkspaceOp>(op)) {
-    //   UpdateOpBufferInfo(op, op->getResults());
-    //   return WalkResult::advance();
+      // } else if (isGlobalWorkSpaceMemPlan() &&
+      //            dyn_cast<bishengir::memref_ext::AllocWorkspaceOp>(op)) {
+      //   UpdateOpBufferInfo(op, op->getResults());
+      //   return WalkResult::advance();
     } else if (auto loadOp = dyn_cast<memref::LoadOp>(op)) {
-      OpKillHandle(curOpInfo, live, op->getBlock());
-    } else if (auto getValDpsOp = dyn_cast<pto::GetValDpsOp>(op)) {
-      // GetValDpsOp only reads from buffer, similar to LoadOp.
-      (void)getValDpsOp;
       OpKillHandle(curOpInfo, live, op->getBlock());
     } else if (auto tprintOp = dyn_cast<pto::TPrintOp>(op)) {
       // TPrintOp only reads from buffer, similar to LoadOp
@@ -133,6 +139,13 @@ void MemLivenessAnalysis::RecursionIR(Region *region, Liveness live) {
     } else if (auto tgetvalOp = dyn_cast<pto::TGetValOp>(op)) {
       (void)tgetvalOp;
       UpdateOpGenInfo(curOpInfo, llvm::to_vector(op->getOperands()));
+      OpKillHandle(curOpInfo, live, op->getBlock());
+    } else if (auto setValidShapeOp = dyn_cast<pto::SetValidShapeOp>(op)) {
+      (void)setValidShapeOp;
+      // Metadata-only update on an existing tile handle. Keep the source buffer
+      // alive through this operation, but do not model it as producing a new
+      // alias/result buffer.
+      UpdateOpGenInfo(curOpInfo, ValueRange{op->getOperand(0)});
       OpKillHandle(curOpInfo, live, op->getBlock());
     } else if (auto storeOp = dyn_cast<memref::StoreOp>(op)) {
       UpdateStoreOpInfo(curOpInfo, storeOp.getMemRef(), live);
@@ -154,8 +167,8 @@ void MemLivenessAnalysis::RecursionIR(Region *region, Liveness live) {
       UpdateBufferAlias(selectOp.getResult(), selectOp.getTrueValue(), true);
       UpdateBufferAlias(selectOp.getResult(), selectOp.getFalseValue(), true);
       OpKillHandle(curOpInfo, live, op->getBlock());
-    //} else if (auto markOp = dyn_cast<annotation::MarkOp>(op)) {
-      //UpdateMultiBufferInfo(markOp);
+      //} else if (auto markOp = dyn_cast<annotation::MarkOp>(op)) {
+      // UpdateMultiBufferInfo(markOp);
     } else if (auto callOp = dyn_cast<func::CallOp>(op)) {
       UpdateOpGenInfo(curOpInfo, llvm::to_vector(callOp->getOperands()));
       // UpdateOpTempGenInfo(curOpInfo);
@@ -280,6 +293,32 @@ void MemLivenessAnalysis::RecursiveIfOp(scf::IfOp ifOp, Liveness live) {
   OpKillHandle(curIfEnd, live, ifOp->getBlock());
 }
 
+void MemLivenessAnalysis::UpdateFusionRegionBufferAlias(
+    pto::FusionRegionOp fusionRegion, pto::YieldOp yieldOp) {
+  if (fusionRegion.getResults().empty()) {
+    return;
+  }
+  assert(fusionRegion->getResults().size() == yieldOp->getOperands().size());
+  for (auto [i, yieldedValue] : llvm::enumerate(yieldOp->getOperands())) {
+    UpdateBufferAlias(fusionRegion->getResult(i), yieldedValue);
+  }
+}
+
+void MemLivenessAnalysis::RecursiveFusionRegionOp(pto::FusionRegionOp fusionRegion,
+                                                  Liveness live) {
+  auto fusionBeginSeq = UpdateLinearOperation(fusionRegion.getOperation());
+  (void)fusionBeginSeq;
+  RecursionIR(&fusionRegion.getBody(), live);
+
+  auto yieldOp = dyn_cast<pto::YieldOp>(
+      fusionRegion.getBody().front().getTerminator());
+  assert(yieldOp && "pto.fusion_region body must terminate with pto.yield");
+  UpdateFusionRegionBufferAlias(fusionRegion, yieldOp);
+
+  auto fusionEndSeq = UpdateLinearOperation(fusionRegion.getOperation());
+  OpKillHandle(fusionEndSeq, live, fusionRegion->getBlock());
+}
+
 SmallVector<Value> MemLivenessAnalysis::GetLiveBuffersInLoop(scf::ForOp forOp,
                                                              Liveness live) {
   SmallVector<Value> allocBeforeLoopBuffers;
@@ -341,7 +380,7 @@ bool MemLivenessAnalysis::isSkippableOp(Operation *op) const {
   // TODO: Can Func CallOp be skipped?
   // return isa<func::ReturnOp, scf::YieldOp, memref::DimOp, pto::PrintOp,
   //            pto::DCCIOp>(op);
-  return isa<func::ReturnOp, scf::YieldOp, memref::DimOp>(op);
+  return isa<func::ReturnOp, scf::YieldOp, pto::YieldOp, memref::DimOp>(op);
 }
 
 LogicalResult
@@ -364,8 +403,8 @@ MemLivenessAnalysis::CheckIfUnknownOpTouchBuffer(Operation *op) const {
 //   if (auto extraBufferOp =
 //           dyn_cast<ExtraBufferOpInterface>(opInfo->operation)) {
 //     auto extraBuffers = extraBufferOp.getExtraBuffers();
-//     resultVec.insert(resultVec.end(), extraBuffers.begin(), extraBuffers.end());
-//     UpdateOpGenInfo(opInfo, resultVec);
+//     resultVec.insert(resultVec.end(), extraBuffers.begin(),
+//     extraBuffers.end()); UpdateOpGenInfo(opInfo, resultVec);
 //   }
 // }
 
@@ -700,6 +739,37 @@ void MemPlan::EmitPlanMemoryFailureInfo() {
   }
 }
 
+bool MemPlan::RecordOverflowIfAny() {
+  if (!failApplyBufferInfo.empty()) {
+    return true;
+  }
+  if (planMode != MemPlanMode::LOCAL_MEM_PLAN ||
+      memscope2rootStorageEntry.empty()) {
+    return false;
+  }
+
+  for (auto &it : memscope2rootStorageEntry) {
+    auto *rootStorageEntry = it.second;
+    if (!rootStorageEntry) {
+      continue;
+    }
+    auto bufferSpaceInfo =
+        GetBufferSpaceInfo(rootStorageEntry->bufInfo->bufferScope);
+    size_t maxBits = bufferSpaceInfo.second;
+    uint64_t maxAllocBits = rootStorageEntry->alignedConstBits;
+    for (auto *child : rootStorageEntry->mergedChildren) {
+      maxAllocBits =
+          std::max(maxAllocBits, child->bitsOffset + child->alignedConstBits);
+    }
+    if (maxAllocBits > maxBits) {
+      failApplyBufferInfo[rootStorageEntry->bufInfo->bufferScope] =
+          maxAllocBits;
+    }
+  }
+
+  return !failApplyBufferInfo.empty();
+}
+
 // Plan Memory algorithm.
 LogicalResult MemPlan::plan() {
   // Construct StorageEntry structure.
@@ -709,6 +779,10 @@ LogicalResult MemPlan::plan() {
                       ? PlanLocalMemAddress()
                       : PlanWorkSpaceMemAddress();
   if (as == PlanStatus::PLAN_FAILED) {
+    EmitPlanMemoryFailureInfo();
+    return failure();
+  }
+  if (RecordOverflowIfAny()) {
     EmitPlanMemoryFailureInfo();
     return failure();
   }
@@ -752,9 +826,11 @@ void MemPlan::PrintSuccessfulAllocatedMaxBits() {
   auto it = memscope2rootStorageEntry.find(pto::AddressSpace::VEC);
   if (it != memscope2rootStorageEntry.end()) {
     assert(it->second != nullptr);
-    uint64_t ubAllocBits = it->second->alignedConstBits + it->second->bitsOffset;
-    for (auto& child : it->second->mergedChildren) {
-      ubAllocBits = std::max(ubAllocBits, child->bitsOffset + child->alignedConstBits);
+    uint64_t ubAllocBits =
+        it->second->alignedConstBits + it->second->bitsOffset;
+    for (auto &child : it->second->mergedChildren) {
+      ubAllocBits =
+          std::max(ubAllocBits, child->bitsOffset + child->alignedConstBits);
     }
     llvm::outs() << "[PTOPlanMemory] Allocated UB size = " << ubAllocBits
                  << " bits\n";
@@ -771,8 +847,8 @@ void MemPlan::UpdateBuffer2Offsets() {
   for (auto &e : StorageEntryVec) {
     for (Value &buffer : e->inplaceBuffers) {
       // MultiBuffer can cause multiple addrs.
-      buffer2Offsets[buffer].push_back(
-          (e->bitsOffset + kBitsToByte - 1) / kBitsToByte);
+      buffer2Offsets[buffer].push_back((e->bitsOffset + kBitsToByte - 1) /
+                                       kBitsToByte);
     }
   }
   // In the MultiBuffer scenario, single reuse db will result in additional
@@ -789,8 +865,7 @@ void MemPlan::UpdateMultiBufferReuseExtraOffset() {
     for (Value &buffer : relationEntry.second->inplaceBuffers) {
       // MultiBuffer can cause multiple addrs.
       buffer2Offsets[buffer].push_back(
-          (relationEntry.second->bitsOffset + kBitsToByte - 1) /
-          kBitsToByte);
+          (relationEntry.second->bitsOffset + kBitsToByte - 1) / kBitsToByte);
     }
   }
 }
@@ -854,14 +929,15 @@ PlanStatus MemPlan::PlanWorkSpaceMemAddress() {
   ExpandMultiBufferStorageEntry();
   // Construct root StorageEntry and collect the same work space arg
   // StorageEntry.
-  //MergeSameWorkSpaceArgSE();
+  // MergeSameWorkSpaceArgSE();
   // Start plan
   return PlanMemOffsetOfWholeWorkSpace();
 }
 
 // void MemPlan::MergeSameWorkSpaceArgSE() {
 //   for (auto &iter : StorageEntryVec) {
-//     auto allocWorkspaceOp = dyn_cast<bishengir::memref_ext::AllocWorkspaceOp>(
+//     auto allocWorkspaceOp =
+//     dyn_cast<bishengir::memref_ext::AllocWorkspaceOp>(
 //         iter->bufInfo->operation);
 //     assert(allocWorkspaceOp && "only allocWorkspaceOp will plan");
 //     Value workspaceArg = allocWorkspaceOp.getWorkspaceArg();
@@ -990,8 +1066,7 @@ void MemPlan::MergeSameScopeSE() {
   }
 }
 
-void MemPlan::PlanMemAddressForLevel0(
-    StorageEntry *rootStorageEntry) {
+void MemPlan::PlanMemAddressForLevel0(StorageEntry *rootStorageEntry) {
   // get the buffer info for a given scope.
   auto bufferSpaceInfo =
       GetBufferSpaceInfo(rootStorageEntry->bufInfo->bufferScope);
@@ -1127,9 +1202,8 @@ void MemPlan::MemLifeDebugInfo(StorageEntry *storageEntry) {
     }
   }
   for (auto &bufferLife : storageEntry->bufferLifeVec) {
-    LDBG("bufferLife : "
-         << "allocTime : " << bufferLife->allocTime
-         << " , freeTime : " << bufferLife->freeTime << "\n");
+    LDBG("bufferLife : " << "allocTime : " << bufferLife->allocTime
+                         << " , freeTime : " << bufferLife->freeTime << "\n");
   }
   LDBG("\n");
 }
@@ -1233,7 +1307,7 @@ MemPlan::GetBufferSpaceInfo(pto::AddressSpace &space) const {
   case pto::AddressSpace::SCALING:
     return std::make_pair(scalingAlignSize, scalingSpaceSize);
   }
-  
+
   llvm_unreachable("Temporarily unsupported memory buffer space !");
 }
 
@@ -1721,8 +1795,7 @@ void MemPlan::ReportAllocatedEntryDebugInfo(StorageEntry *rootStorageEntry) {
   auto printRecord = [this](const StorageEntry *entry) {
     uint64_t needByte =
         (entry->alignedConstBits + kBitsToByte - 1) / kBitsToByte;
-    uint64_t offsetByte =
-        (entry->bitsOffset + kBitsToByte - 1) / kBitsToByte;
+    uint64_t offsetByte = (entry->bitsOffset + kBitsToByte - 1) / kBitsToByte;
     ReportCurEntryDebugInfo(entry);
     LDBG(", offset: " << offsetByte);
     LDBG(", extent: " << needByte);
@@ -1736,8 +1809,7 @@ void MemPlan::ReportAllocatedEntryDebugInfo(StorageEntry *rootStorageEntry) {
        "START-------------------------- "
        << "\n"
        << "\n");
-  LDBG("  BUFFER ALLOCATE START: UB"
-       << "\n");
+  LDBG("  BUFFER ALLOCATE START: UB" << "\n");
   if (!allocatedEntry.empty()) {
     for (auto &entry : allocatedEntry) {
       printRecord(entry);
@@ -1757,88 +1829,64 @@ void MemPlan::ReportAllocatedEntryDebugInfo(StorageEntry *rootStorageEntry) {
 }
 
 LogicalResult MemPlan::InitMemSpecsFromModule(func::FuncOp funcOp) {
-  ubSpaceSize = 1572864;
-  l1SpaceSize = 4194304;
-  l0aSpaceSize = 524288;
-  l0bSpaceSize = 524288;
-  l0cSpaceSize = 1048576;
-  ubAlignSize = 256;
-  l1AlignSize = 256;
-  l0cAlignSize = 4096;
-  l0aAlignSize = 4096;
-  l0bAlignSize = 4096;
-  biasAlignSize = 256;
-  biasSpaceSize = 524288;
-  scalingAlignSize = 256;
-  scalingSpaceSize = 1572864;
+  struct MemSpec {
+    int ubSpaceSize;
+    int l1SpaceSize;
+    int l0aSpaceSize;
+    int l0bSpaceSize;
+    int l0cSpaceSize;
+    int ubAlignSize;
+    int l1AlignSize;
+    int l0cAlignSize;
+    int l0aAlignSize;
+    int l0bAlignSize;
+    int biasAlignSize;
+    int biasSpaceSize;
+    int scalingAlignSize;
+    int scalingSpaceSize;
+  };
+
+  const MemSpec kA3 = {1572864, 4194304, 524288, 524288, 1048576, 256, 256,
+                       4096,    4096,    4096,   256,    524288,  256, 1572864};
+  const MemSpec kA5 = {2031616, 4194304, 524288, 524288, 2097152, 256, 256,
+                       4096,    4096,    4096,   256,    524288,  256, 2031616};
+
+  auto applySpec = [this](const MemSpec &spec) {
+    ubSpaceSize = spec.ubSpaceSize;
+    l1SpaceSize = spec.l1SpaceSize;
+    l0aSpaceSize = spec.l0aSpaceSize;
+    l0bSpaceSize = spec.l0bSpaceSize;
+    l0cSpaceSize = spec.l0cSpaceSize;
+    ubAlignSize = spec.ubAlignSize;
+    l1AlignSize = spec.l1AlignSize;
+    l0cAlignSize = spec.l0cAlignSize;
+    l0aAlignSize = spec.l0aAlignSize;
+    l0bAlignSize = spec.l0bAlignSize;
+    biasAlignSize = spec.biasAlignSize;
+    biasSpaceSize = spec.biasSpaceSize;
+    scalingAlignSize = spec.scalingAlignSize;
+    scalingSpaceSize = spec.scalingSpaceSize;
+  };
+
+  // Default to a3.
+  applySpec(kA3);
 
   auto moduleOp = getTopLevelModuleOp(funcOp);
-  StringAttr strAttr = moduleOp->getAttrOfType<StringAttr>("pto.device-spec");
-  if (!strAttr) {
+  StringAttr archAttr = moduleOp->getAttrOfType<StringAttr>("pto.target_arch");
+  if (!archAttr) {
     return success();
   }
 
-  if (strAttr.getValue().str() == "Ascend910B1" ||
-      strAttr.getValue().str() == "Ascend910B2" ||
-      strAttr.getValue().str() == "Ascend910B3" ||
-      strAttr.getValue().str() == "Ascend910B4" ||
-      strAttr.getValue().str() == "Ascend910_9362" ||
-      strAttr.getValue().str() == "Ascend910_9372" ||
-      strAttr.getValue().str() == "Ascend910_9381" ||
-      strAttr.getValue().str() == "Ascend910_9382" ||
-      strAttr.getValue().str() == "Ascend910_9391" ||
-      strAttr.getValue().str() == "Ascend910_9392") {
-    return success();
-  }
+  std::string arch = archAttr.getValue().str();
+  for (char &c : arch)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 
-  if (strAttr.getValue().str() == "Ascend310B1" ||
-      strAttr.getValue().str() == "Ascend310B2" ||
-      strAttr.getValue().str() == "Ascend310B3" ||
-      strAttr.getValue().str() == "Ascend310B4") {
-    ubSpaceSize = 2097152;
-    l1SpaceSize = 8388608;
-    l0aSpaceSize = 524288;
-    l0bSpaceSize = 524288;
-    l0cSpaceSize = 1048576;
-    ubAlignSize = 256;
-    l1AlignSize = 256;
-    l0cAlignSize = 4096;
-    l0aAlignSize = 4096;
-    l0bAlignSize = 4096;
-    biasAlignSize = 256;
-    biasSpaceSize = 524288;
-    scalingAlignSize = 256;
-    scalingSpaceSize = 2097152;
-    return success();
+  // --pto-arch options:
+  // a3 -> default memory spec
+  // a5 -> override memory spec
+  if (arch == "a5") {
+    applySpec(kA5);
   }
-
-  if (strAttr.getValue().str() == "Ascend910_950z" ||
-      strAttr.getValue().str() == "Ascend910_9579" ||
-      strAttr.getValue().str() == "Ascend910_957b" ||
-      strAttr.getValue().str() == "Ascend910_957d" ||
-      strAttr.getValue().str() == "Ascend910_950z" ||
-      strAttr.getValue().str() == "Ascend910_9581" ||
-      strAttr.getValue().str() == "Ascend910_9589" ||
-      strAttr.getValue().str() == "Ascend910_958a" ||
-      strAttr.getValue().str() == "Ascend910_958b" ||
-      strAttr.getValue().str() == "Ascend910_9599") {
-    ubSpaceSize = 2031616;
-    l1SpaceSize = 4194304;
-    l0aSpaceSize = 524288;
-    l0bSpaceSize = 524288;
-    l0cSpaceSize = 2097152;
-    ubAlignSize = 256;
-    l1AlignSize = 256;
-    l0cAlignSize = 4096;
-    l0aAlignSize = 4096;
-    l0bAlignSize = 4096;
-    biasAlignSize = 256;
-    biasSpaceSize = 524288;
-    scalingAlignSize = 256;
-    scalingSpaceSize = 2031616;
-    return success();
-  }
-  
   return success();
 }
 
@@ -1942,8 +1990,13 @@ private:
 
 void PlanMemoryPass::runOnOperation() {
   ModuleOp moduleOp = getOperation();
-  //VFInplaceReuseAnalysis vfInplaceReuseAnalysis(moduleOp);
+  // VFInplaceReuseAnalysis vfInplaceReuseAnalysis(moduleOp);
   for (auto funcOp : moduleOp.getOps<func::FuncOp>()) {
+    if (funcOp->hasAttr("pto.oplib.kind") ||
+        funcOp->hasAttr("pto.oplib.instance.variant_id") ||
+        funcOp.getSymName().starts_with("__pto_oplib_")) {
+      continue;
+    }
     // if (hacc::utils::isHost(funcOp))
     //   continue;
     // if (pto::isVF(funcOp))
@@ -1986,9 +2039,11 @@ void PlanMemoryPass::runOnOperation() {
       return signalPassFailure();
     }
   }
-  llvm::errs() << "end PTO plan Mem!\n";
-  auto op = getOperation();
-  op->dump();
+  if (planMemoryDebug) {
+    llvm::errs() << "end PTO plan Mem!\n";
+    auto op = getOperation();
+    op->dump();
+  }
 }
 
 std::unique_ptr<Pass>

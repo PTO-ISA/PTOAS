@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
 set -euo pipefail
 
 RUN_MODE="@RUN_MODE@"
@@ -28,7 +36,16 @@ if [[ -z "${PTO_ISA_ROOT:-}" ]]; then
 fi
 
 # Best-effort load Ascend/CANN environment (toolchains + runtime). Be careful with set -euo pipefail.
-if [[ -z "${ASCEND_HOME_PATH:-}" && -f "/usr/local/Ascend/ascend-toolkit/latest/set_env.sh" ]]; then
+if [[ -z "${ASCEND_HOME_PATH:-}" && -f "/usr/local/Ascend/cann/set_env.sh" ]]; then
+  echo "[INFO] Sourcing /usr/local/Ascend/cann/set_env.sh"
+  set +e
+  set +u
+  set +o pipefail
+  source "/usr/local/Ascend/cann/set_env.sh" || true
+  set -o pipefail
+  set -u
+  set -e
+elif [[ -z "${ASCEND_HOME_PATH:-}" && -f "/usr/local/Ascend/ascend-toolkit/latest/set_env.sh" ]]; then
   echo "[INFO] Sourcing /usr/local/Ascend/ascend-toolkit/latest/set_env.sh"
   set +e
   set +u

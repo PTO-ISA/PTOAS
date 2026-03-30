@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
 //===- DialectPTO.cpp -----------------------------------------------------===//
 //
 // Python bindings for the PTO dialect types (pybind11 version).
@@ -33,6 +46,25 @@ static py::list shapeToPyList(const int64_t *data, intptr_t n) {
   for (intptr_t i = 0; i < n; ++i)
     lst.append(py::int_(data[i]));
   return lst;
+}
+
+static MlirAttribute resolveAddressSpaceAttr(py::handle value, MlirContext ctx) {
+  if (value.is_none())
+    return MlirAttribute{nullptr};
+  if (py::isinstance<MlirAttribute>(value))
+    return value.cast<MlirAttribute>();
+  if (py::isinstance<mlir::pto::AddressSpace>(value))
+    return mlirPTOAddressSpaceAttrGet(
+        ctx, static_cast<int32_t>(value.cast<mlir::pto::AddressSpace>()));
+  if (py::hasattr(value, "value")) {
+    py::object rawValue = value.attr("value");
+    if (py::isinstance<py::int_>(rawValue))
+      return mlirPTOAddressSpaceAttrGet(ctx, rawValue.cast<int32_t>());
+  }
+  if (py::isinstance<py::int_>(value))
+    return mlirPTOAddressSpaceAttrGet(ctx, value.cast<int32_t>());
+  throw std::runtime_error(
+      "memory_space expects AddressSpace, AddressSpaceAttr, or int");
 }
 
 void populatePTODialectSubmodule(pybind11::module &m);
@@ -156,6 +188,8 @@ PYBIND11_MODULE(_pto, m) {
       .value("P1111", mlir::pto::MaskPattern::P1111)
       .value("P1010", mlir::pto::MaskPattern::P1010)
       .export_values();
+    py::object maskPatternEnumType = m.attr("MaskPattern");
+    py::object addressSpaceAttrType;
 
     mlir_attribute_subclass(m, "BLayoutAttr",
                         [](MlirAttribute a) -> bool {
@@ -219,6 +253,7 @@ PYBIND11_MODULE(_pto, m) {
         [](MlirAttribute self) -> int32_t {
         return mlirPTOAddressSpaceAttrGetValue(self);
         });
+    addressSpaceAttrType = m.attr("AddressSpaceAttr");
 
     mlir_attribute_subclass(
         m, "RoundModeAttr",
@@ -368,48 +403,88 @@ PYBIND11_MODULE(_pto, m) {
         [](MlirAttribute a) { return mlirPTOAttrIsAMaskPatternAttr(a); })
       .def_classmethod(
           "get",
-          [](py::object cls, py::object value, MlirContext ctx) -> py::object {
-            int32_t v = 0;
-            if (py::isinstance<py::int_>(value)) {
-              v = py::cast<int32_t>(value);
-            } else if (py::hasattr(value, "value")) {
-              v = value.attr("value").cast<int32_t>();
+          [maskPatternEnumType](py::object cls, py::object value,
+                                MlirContext ctx) -> py::object {
+            MlirAttribute a{nullptr};
+            if (py::isinstance(value, maskPatternEnumType)) {
+              auto v =
+                  static_cast<MlirPTOMaskPattern>(value.attr("value").cast<int32_t>());
+              a = mlirPTOMaskPatternAttrGetEnum(ctx, v);
+            } else if (py::isinstance<py::int_>(value)) {
+              int32_t v = py::cast<int32_t>(value);
+              a = mlirPTOMaskPatternAttrGet(ctx, v);
+              if (mlirAttributeIsNull(a))
+                throw std::runtime_error(
+                    "MaskPatternAttr.get(int, ...) only accepts unambiguous values {0,3,6,7}; "
+                    "use MaskPattern enum for ISA values and get_legacy_raw(...) for historical raw encodings");
             } else {
               throw std::runtime_error("MaskPatternAttr.get expects int or MaskPattern enum");
             }
-            MlirAttribute a = mlirPTOMaskPatternAttrGet(ctx, v);
             if (mlirAttributeIsNull(a)) return py::none();
+            return cls.attr("__call__")(a);
+          },
+          py::arg("cls"), py::arg("value"), py::arg("context") = py::none())
+      .def_classmethod(
+          "get_legacy_raw",
+          [](py::object cls, int32_t value, MlirContext ctx) -> py::object {
+            MlirAttribute a = mlirPTOMaskPatternAttrGetLegacyRaw(ctx, value);
+            if (mlirAttributeIsNull(a))
+              throw std::runtime_error(
+                  "MaskPatternAttr.get_legacy_raw(...) only accepts historical raw values {0,3,4,5}");
             return cls.attr("__call__")(a);
           },
           py::arg("cls"), py::arg("value"), py::arg("context") = py::none())
       .def_property_readonly(
           "value",
+          [](MlirAttribute self) -> mlir::pto::MaskPattern {
+            return static_cast<mlir::pto::MaskPattern>(
+                mlirPTOMaskPatternAttrGetEnumValue(self));
+          })
+      .def_property_readonly(
+          "int_value",
           [](MlirAttribute self) -> int32_t {
             return mlirPTOMaskPatternAttrGetValue(self);
           });
 
     // --------------------------------------------------------------------------
-    // !pto.ptr<elem>
+    // !pto.ptr<elem, space>
     // --------------------------------------------------------------------------
     mlir_type_subclass(
         m, "PtrType",
         [](MlirType type) -> bool { return mlirPTOTypeIsAPtrType(type); })
         .def_classmethod(
             "get",
-            [](py::object cls, MlirType elementType,
-               MlirContext context) -> py::object {
+            [addressSpaceAttrType](py::object cls, MlirType elementType,
+                                   py::object memorySpace,
+                                   MlirContext context) -> py::object {
                 MlirContext ctx = context;
                 if (!ctx.ptr)
                     ctx = mlirTypeGetContext(elementType);
-                MlirType t = mlirPTOPtrTypeGet(ctx, elementType);
+                MlirType t{nullptr};
+                MlirAttribute resolvedSpace = resolveAddressSpaceAttr(memorySpace, ctx);
+                if (mlirAttributeIsNull(resolvedSpace)) {
+                    t = mlirPTOPtrTypeGet(ctx, elementType);
+                } else {
+                    t = mlirPTOPtrTypeGetWithMemorySpace(
+                        ctx, elementType, resolvedSpace);
+                }
                 return cls.attr("__call__")(t);
             },
             py::arg("cls"), py::arg("element_type"),
+            py::arg("memory_space") = py::none(),
             py::arg("context") = py::none())
         .def_property_readonly(
             "element_type",
             [](MlirType self) -> MlirType {
                 return mlirPTOPtrTypeGetElementType(self);
+            })
+        .def_property_readonly(
+            "memory_space",
+            [addressSpaceAttrType](MlirType self) -> py::object {
+                MlirAttribute attr = mlirPTOPtrTypeGetMemorySpace(self);
+                if (mlirAttributeIsNull(attr))
+                    return py::none();
+                return addressSpaceAttrType.attr("__call__")(attr);
             });
 
     // --------------------------------------------------------------------------
@@ -512,6 +587,55 @@ PYBIND11_MODULE(_pto, m) {
         const int64_t *data = mlirPTOTileTypeGetShape(self, &n);
         return shapeToPyList(data, n);
         });
+
+    // --------------------------------------------------------------------------
+    // !pto.vreg<Nxelem>, !pto.mask, !pto.align
+    // --------------------------------------------------------------------------
+    mlir_type_subclass(
+        m, "VRegType",
+        [](MlirType type) -> bool { return mlirPTOTypeIsAVRegType(type); })
+        .def_classmethod(
+            "get",
+            [](py::object cls, int64_t elementCount, MlirType elementType,
+               MlirContext context) -> py::object {
+                MlirContext ctx = context;
+                if (!ctx.ptr)
+                    ctx = mlirTypeGetContext(elementType);
+                MlirType t = mlirPTOVRegTypeGet(ctx, elementCount, elementType);
+                return cls.attr("__call__")(t);
+            },
+            py::arg("cls"), py::arg("element_count"),
+            py::arg("element_type"), py::arg("context") = py::none())
+        .def_property_readonly(
+            "element_count",
+            [](MlirType self) -> int64_t {
+                return mlirPTOVRegTypeGetElementCount(self);
+            })
+        .def_property_readonly(
+            "element_type",
+            [](MlirType self) -> MlirType {
+                return mlirPTOVRegTypeGetElementType(self);
+            });
+
+    mlir_type_subclass(
+        m, "MaskType",
+        [](MlirType type) -> bool { return mlirPTOTypeIsAMaskType(type); })
+        .def_classmethod(
+            "get",
+            [](py::object cls, MlirContext context) -> py::object {
+                return cls.attr("__call__")(mlirPTOMaskTypeGet(context));
+            },
+            py::arg("cls"), py::arg("context") = py::none());
+
+    mlir_type_subclass(
+        m, "AlignType",
+        [](MlirType type) -> bool { return mlirPTOTypeIsAAlignType(type); })
+        .def_classmethod(
+            "get",
+            [](py::object cls, MlirContext context) -> py::object {
+                return cls.attr("__call__")(mlirPTOAlignTypeGet(context));
+            },
+            py::arg("cls"), py::arg("context") = py::none());
 
     // ---- TileBufConfigAttr ----
     mlir_attribute_subclass(m, "TileBufConfigAttr",

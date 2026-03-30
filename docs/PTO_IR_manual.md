@@ -77,7 +77,7 @@ A pointer to global memory.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `elementType` | `element-type(i1/i8/i16/i32/f16/f32...)` | Element type pointed to |
+| `elementType` | `element-type(i1/i8/i16/i32/f16/f32/bf16...)` | Element type pointed to |
 
 **Syntax:** `!pto.ptr<f16>`
 
@@ -89,8 +89,8 @@ A descriptor for a global memory tensor. Does not own data - represents a view w
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `shape` | `ArrayRef<int64_t>` | Tensor shape `[d0, d1]` (each dim may be `?` for dynamic) |
-| `elementType` | `element-type(i1/i8/i16/i32/f16/f32...)` | Element data type |
+| `shape` | `ArrayRef<i64>` | Tensor shape `[d0, d1]` (each dim may be `?` for dynamic) |
+| `elementType` | `element-type(i1/i8/i16/i32/f16/f32/bf16...)` | Element data type |
 
 **Syntax:** `!pto.tensor_view<1024x512xf16>`
 
@@ -102,8 +102,8 @@ A logical partition (slice) of a `tensor_view`. Holds shape and stride informati
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `shape` | `ArrayRef<int64_t>` | Partition shape `[d0, d1]` |
-| `elementType` | `element-type(i1/i8/i16/i32/f16/f32...)` | Element data type |
+| `shape` | `ArrayRef<i64>` | Partition shape `[d0, d1]` |
+| `elementType` | `element-type(i1/i8/i16/i32/f16/f32/bf16...)` | Element data type |
 
 **Syntax:** `!pto.partition_tensor_view<16x16xf16>`
 
@@ -116,7 +116,7 @@ A logical partition (slice) of a `tensor_view`. Holds shape and stride informati
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `loc` | keyword (`vec/mat/left/right/acc/bias`) | Local memory domain (`vec` maps to UB; use `vec` in textual IR) |
-| `dtype` | `element-type(i1/i8/i16/i32/f16/f32...)` | Element data type |
+| `dtype` | `element-type(i1/i8/i16/i32/f16/f32/bf16...)` | Element data type |
 | `rows` | `int64` | Physical row count |
 | `cols` | `int64` | Physical column count |
 | `v_row` | `int64` or `?` | Valid row count |
@@ -130,12 +130,8 @@ Here, `?` denotes a dynamic symbol resolved at runtime.
 
 **Syntax:**
 ```mlir
-// canonical form used in current tests
 !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16, v_row=16, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>
 !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
-
-// legacy form still seen in old samples
-!pto.tile_buf<loc=mat, dtype=f32, rows=32, cols=32, blayout=col_major, valid=32x32, slayout=row_major, fractal=512, pad=0>
 ```
 
 ---
@@ -250,7 +246,61 @@ Global tensor layout inference for [`tensor_view` (Section 2.3)](#23-ptotensor_v
 
 ## 4. Operations Reference
 
+In addition to the `pto.*` operations documented below, PTOAS also accepts a limited set of commonly used third-party MLIR dialect operations as part of the input IR and lowering pipeline.
+
+- **`func`**
+  - `func.func`
+  - `func.return`
+  - `func.call`
+- **`arith`**
+  - constants and casts such as `arith.constant`, `arith.constant_index`, `arith.index_cast`, `arith.index_castui`, `arith.bitcast`, `arith.extf`, `arith.truncf`, `arith.extsi`, `arith.extui`, `arith.trunci`, `arith.sitofp`, `arith.uitofp`, `arith.fptosi`, and `arith.fptoui`
+  - integer and floating-point arithmetic such as `arith.addi`, `arith.subi`, `arith.muli`, `arith.divsi`, `arith.divui`, `arith.remsi`, `arith.remui`, `arith.addf`, `arith.subf`, `arith.mulf`, `arith.divf`, `arith.remf`, and `arith.negf`
+  - bitwise and shift operations such as `arith.andi`, `arith.ori`, `arith.xori`, `arith.shli`, `arith.shrsi`, and `arith.shrui`
+  - comparisons and selection such as `arith.cmpi`, `arith.cmpf`, and `arith.select`
+  - selected extended and min/max operations such as `arith.addui_extended`, `arith.mulsi_extended`, `arith.mului_extended`, `arith.ceildivsi`, `arith.ceildivui`, `arith.floordivsi`, `arith.maxsi`, `arith.minsi`, `arith.maxui`, `arith.minui`, `arith.maximumf`, `arith.minimumf`, `arith.maxnumf`, and `arith.minnumf`
+- **`scf`**
+  - `scf.for`
+  - `scf.if`
+  - `scf.yield`
+  - PTOAS also handles several structured-control-flow forms by lowering them through `cf`, including `scf.execute_region`, `scf.while`, `scf.index_switch`, and `scf.condition`
+
+NOTE: These third-party ops are supported only to the extent required by PTOAS front-end construction, analysis, and lowering. PTOAS does not imply full support for every operation in these dialects.
+
 ### 4.1 Pointer & View Operations
+
+##### `pto.addptr` - Add Element Offset to Pointer
+
+**Summary:** Computes a new pointer by adding an element offset to the base pointer.
+
+**Semantics:**
+
+```
+result = ptr + offset   // offset is in elements, not bytes
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `ptr` | `!pto.ptr<elementType>` | Base pointer |
+| `offset` | `index` | Element offset (not byte offset) |
+
+**Results:** `!pto.ptr<elementType>` — the same pointer type as the input.
+
+**Constraints & Verification:**
+
+- result type must match the input pointer type
+- The operation is pure (no side effects)
+
+**Hardware Mapping:**
+
+- No hardware pipeline (pointer arithmetic only)
+
+**Basic Example:**
+
+```mlir
+%ptr_off = pto.addptr %base, %offset : !pto.ptr<f32> -> !pto.ptr<f32>
+```
 
 ##### `pto.make_tensor_view` - Create Tensor View
 
@@ -293,7 +343,7 @@ This operation defines the physical "base" and stride rules for global memory. I
 **Basic Example:**
 
 ```mlir
-%tv = pto.make_tensor_view %ptr, [%m, %n], [%s0, %s1] : !pto.ptr<f16> -> !pto.tensor_view<? x ? x f16>
+%tv = pto.make_tensor_view %ptr, shape = [%m, %n], strides = [%s0, %s1] : !pto.tensor_view<?x?xf32>
 ```
 
 ---
@@ -308,21 +358,20 @@ This operation defines the physical "base" and stride rules for global memory. I
 dim = get_tensor_view_dim(tv_or_mr, dim_index)
 ```
 
-This op is primarily defined on `!pto.tensor_view`, but after lowering it is also allowed to operate on the memref view produced by `pto.make_tensor_view`.
+This op is primarily defined on `!pto.tensor_view`.
 
 **Arguments:**
 
 | Name | Type | Description |
 |------|------|-------------|
-| `tensor_view` | `!pto.tensor_view<...>` or `memref<...>` | Logical tensor view or its lowered memref |
+| `tensor_view` | `!pto.tensor_view<...>` | Logical tensor view |
 | `dim_index` | `index` | Dimension index (0-based) |
 
 **Results:** `index` — the runtime size of the requested dimension.
 
 **Notes:**
 
-- Commonly used to drive `partition_view`/`memref.subview` sizes when the tensor_view shape is dynamic.
-- If PPC lowering has already converted the view to `memref`, this op lowers to a plain `memref.dim`.
+- Commonly used to drive `partition_view` sizes when the tensor_view shape is dynamic.
 
 **Basic Example:**
 
@@ -360,7 +409,6 @@ This op captures both static and dynamic shapes. It represents a logical slice w
 
 **Constraints & Verification:**
 
-- No custom verifier beyond type consistency
 - `offsets`/`sizes` counts must match the rank of `source`
 
 **Notes:**
@@ -416,13 +464,12 @@ result = alloc_tile(base_addr, valid_row, valid_col)   // operands are optional
 ```mlir
 %tb = pto.alloc_tile : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16, v_row=16, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>
 %tb2 = pto.alloc_tile valid_row = %vr valid_col = %vc : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+%tb3 = pto.alloc_tile addr = %ad : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16, v_row=16, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>
 ```
 
----
+##### `pto.subset` - Subview Tile View
 
-##### `pto.tile_subview` - Subview Tile View
-
-**Summary:** Creates a subview from a parent tile. The result tile buffer is a logical subset of the input tile buffer.
+**Summary:** Create a strided view from a parent tile. The result tile buffer is a logical subset of the input tile buffer.
 
 **Semantics:**
 
@@ -442,8 +489,22 @@ result = source[offsets] with static sizes
 
 **Constraints & Verification:**
 
-- No custom verifier beyond type consistency
-- Result shape is defined by `sizes` and must be rank-2
+- The verifier derives boxed-vs-non-boxed behavior from `source`'s tile config (`blayout`, `slayout`, `fractal`) and element type.
+- For non-boxed layouts (`slayout=none_box`), no additional subset-specific structural checks are enforced.
+- For boxed layouts (`slayout != none_box`):
+  - The tile layout must be one of the subset layouts supported by the current implementation; otherwise verification fails.
+  - `sizes` must be present, must have length 2, and both subset sizes must be positive.
+  - The subset sizes must be multiples of the inferred inner boxed shape.
+  - `offsets` must have length 2.
+  - If an offset is compile-time constant, it must be non-negative and must be a multiple of the inferred inner boxed shape in that dimension.
+  - The source tile shape must be statically known.
+  - For boxed row-major tiles, the subset must keep the full source column extent, and the column offset must be the constant `0`.
+  - For boxed col-major tiles, the subset must keep the full source row extent, and the row offset must be the constant `0`.
+- The inferred result type uses:
+  - `shape = sizes`
+  - the same element type and address space as `source`
+  - the same tile config as `source`
+  - a `valid_shape` derived from the parent `valid_shape` and constant offsets when possible, otherwise dynamic in that dimension
 
 **Hardware Mapping:**
 
@@ -452,12 +513,135 @@ result = source[offsets] with static sizes
 **Basic Example:**
 
 ```mlir
-%sub = pto.tile_subview %src[%i, %j] sizes [32, 32] : !pto.tile_buf<loc=vec, dtype=f16, rows=64, cols=64, v_row=64, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+%sub = pto.subset %src[%i, %j] sizes [32, 32] : !pto.tile_buf<loc=vec, dtype=f16, rows=64, cols=64, v_row=64, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+```
+
+##### `pto.set_validshape` - Update Dynamic Tile Valid Row/Col In Place
+
+**Summary:** Updates runtime valid row/col metadata directly on an existing dynamic `pto.tile_buf`.
+
+**Semantics:**
+
+```
+set_validshape(source, valid_row, valid_col)
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `source` | `pto.tile_buf` | Dynamic tile buffer whose runtime valid shape will be updated |
+| `valid_row` | `Index` | Runtime valid row count |
+| `valid_col` | `Index` | Runtime valid column count |
+
+**Results:** None
+
+**Constraints & Verification:**
+
+- `source` must be a rank-2 `pto.tile_buf`
+- `source` must have dynamic valid shape:
+  - `v_row = ?`
+  - `v_col = ?`
+- User-authored PTO IR must use the `pto.tile_buf` form; any memref form seen
+  later in the pipeline is compiler-internal lowering state only
+- If `valid_row` / `valid_col` are compile-time constants, they must be non-negative and not exceed the tile's static shape bounds
+
+**Hardware Mapping:**
+
+- No hardware pipeline (metadata update op only)
+- Lowers in `PTOToEmitC` to updates of the tile's runtime valid-shape fields
+
+**Basic Example:**
+
+```mlir
+%src = pto.alloc_tile : !pto.tile_buf<loc=vec, dtype=f16, rows=32, cols=32, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+pto.set_validshape %src, %vr, %vc
+  : !pto.tile_buf<loc=vec, dtype=f16, rows=32, cols=32, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
 ```
 
 ---
 
-### 4.2 DMA Data Movement Operations
+### 4.2 Buffer-ID Token Operations (A5)
+
+The following operations implement a **buffer-id based ordering model** for the A5 architecture: acquire and release a buffer-id token by high-level sync op type (the op type is mapped to a concrete pipe internally), so that operations guarded by the same buffer-id execute in program order across mapped pipes. They lower to the CCEC builtins `get_buf` and `rls_buf`.
+
+##### `pto.get_buf` - Acquire Buffer-ID Token (A5)
+
+**Summary:** Acquires a buffer-id token for a sync op type (`pipe_event_type` / `sync_op_type`). Used in a buffer-id based ordering model: operations on the mapped pipe that share the same buffer-id are enforced to execute in program order relative to other mapped pipes using the same buffer-id.
+
+**Semantics:**
+
+```
+get_buf(op_type, buf_id [, mode])
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `op_type` | `PipeEventTypeAttr` / `SyncOpTypeAttr` | High-level sync op type (mapped to concrete pipe) |
+| `buf_id` | `I32Attr` | Buffer ID (token identifier) |
+| `mode` | `I32Attr` (default: 0) | Optional mode (attribute) |
+
+**Results:** None.
+
+**Constraints & Verification:**
+
+- The operation has a custom verifier
+
+**Hardware Mapping:**
+
+- Intended for **A5**; lowered to the CCEC builtin intrinsic `get_buf`
+
+**Basic Example:**
+
+```mlir
+pto.get_buf [#pto.pipe_event_type<TVEC>, 0]
+pto.get_buf [#pto.pipe_event_type<TMATMUL>, 1] { mode = 0 }
+```
+
+---
+
+##### `pto.rls_buf` - Release Buffer-ID Token (A5)
+
+**Summary:** Releases a previously acquired buffer-id token for a sync op type. Used in conjunction with `pto.get_buf`: after operations that were ordered under the same buffer-id complete, `rls_buf` releases the token for that mapped pipe and buffer-id.
+
+**Semantics:**
+
+```
+rls_buf(op_type, buf_id [, mode])
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `op_type` | `PipeEventTypeAttr` / `SyncOpTypeAttr` | High-level sync op type (mapped to concrete pipe) |
+| `buf_id` | `I32Attr` | Buffer ID (must match a prior `pto.get_buf`) |
+| `mode` | `I32Attr` (default: 0) | Optional mode (attribute) |
+
+**Results:** None.
+
+**Constraints & Verification:**
+
+- The operation has a custom verifier
+
+**Hardware Mapping:**
+
+- Intended for **A5**; lowered to the CCEC builtin intrinsic `rls_buf`
+
+**Basic Example:**
+
+```mlir
+pto.get_buf [#pto.pipe_event_type<TVEC>, 0]
+// ... operations under buffer-id 0 ...
+pto.rls_buf [#pto.pipe_event_type<TVEC>, 0]
+pto.rls_buf [#pto.pipe_event_type<TMATMUL>, 1] { mode = 0 }
+```
+
+---
+
+### 4.3 DMA Data Movement Operations
 
 #### PadMode
 
@@ -501,10 +685,14 @@ For each element (i, j) in the tile valid region:
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` is `!pto.partition_tensor_view`, `dst` is `!pto.tile_buf`
-  - `dst` is rank-2 and valid shape is rank-2
-  - The product of `sizes` in `partition_view` equals `dst.v_row * dst.v_col` (when statically known)
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i8`, `i16`, `i32`, `i64`, `f16`, `bf16`, `f32`.
+  - The destination tile must use `loc=vec` or `loc=mat`.
+  - The destination tile element type and source partition element type must have the same bitwidth.
+  - Runtime: all source partition extents and the destination valid region must be positive.
+- **Implementation checks (A5)**
+  - The destination tile element size must be `1`, `2`, `4`, or `8` bytes, and must match the source partition element size.
+  - For `i64`, the destination tile `pad` must be `null` or `zero`.
 
 **Hardware Mapping:**
 
@@ -541,10 +729,25 @@ For each element (i, j) in the tile valid region:
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` is `!pto.tile_buf`, `dst` is `!pto.partition_tensor_view`
-  - `src` is rank-2 and valid shape is rank-2
-  - The product of `dst` partition sizes equals `src.v_row * src.v_col` (when statically known)
+- **Implementation checks (A2A3)**
+  - The source tile must use one of `loc=vec`, `loc=mat`, or `loc=acc`.
+  - Runtime: all destination partition extents and the source valid region must be positive.
+  - For `loc=vec` / `loc=mat`:
+    - Tile element type must be one of: `i8`, `i16`, `i32`, `i64`, `f16`, `bf16`, `f32`.
+    - The source tile element type and destination partition element type must have the same bitwidth.
+  - For `loc=acc` (including quantized/atomic variants):
+    - Source dtype must be `i32` or `f32`.
+    - When not using quantization, destination dtype must be `i32/f32/f16/bf16`.
+    - Static tile shape constraints: `1 <= cols <= 4095`; 
+    - Runtime: `1 <= src valid column <= 4095`.
+- **Implementation checks (A5)**
+  - The source tile must use `loc=vec` or `loc=acc` (A5 does not support `loc=mat` stores here).
+  - For `loc=vec`:
+    - The source tile element type and destination partition element type must have the same bitwidth.
+    - Tile element type must be one of: `i8`, `i16`, `i32`, `i64`, `f16`, `bf16`, `f32`.
+  - For `loc=acc`:
+    - source dtype must be `i32` or `f32`.
+    - When not using quantization, destination dtype must be `i32/f32/f16/bf16`.
 
 **Hardware Mapping:**
 
@@ -555,6 +758,79 @@ For each element (i, j) in the tile valid region:
 ```mlir
 pto.tstore ins(%tb : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16, v_row=16, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
            outs(%pv : !pto.partition_tensor_view<16x16xf16>)
+```
+
+---
+
+##### `pto.load_scalar` - Load Single Scalar Element
+
+**Summary:** Loads a single scalar element from a pointer at the given offset.
+
+**Semantics:**
+
+```
+value = ptr[offset]
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `ptr` | `!pto.ptr<...>` | Source pointer |
+| `offset` | `index` | Element offset |
+
+**Results:** `AnyType` — the element type of the pointed-to memory.
+
+**Constraints & Verification:**
+
+- The operation has a custom verifier
+- `ptr` element type must match the result type
+
+**Hardware Mapping:**
+
+- Scalar load from global
+
+**Basic Example:**
+
+```mlir
+%val = pto.load_scalar %ptr[%offset] : !pto.ptr<f32> -> f32
+```
+
+---
+
+##### `pto.store_scalar` - Store Single Scalar Element
+
+**Summary:** Stores a single scalar element to a pointer at the given offset.
+
+**Semantics:**
+
+```
+ptr[offset] = value
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `value` | `AnyType` | Value to store |
+| `ptr` | `!pto.ptr<...>` | Destination pointer |
+| `offset` | `index` | Element offset |
+
+**Results:** None.
+
+**Constraints & Verification:**
+
+- The operation has a custom verifier
+- `value` type must match the element type of `ptr`
+
+**Hardware Mapping:**
+
+- Scalar store to global memory space.
+
+**Basic Example:**
+
+```mlir
+pto.store_scalar %val, %ptr[%offset] : !pto.ptr<f32>, f32
 ```
 
 ---
@@ -581,13 +857,22 @@ For each element (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` are tile_buf types
-  - `src`/`dst` ranks and element types match
-
-**Notes:**
-
-- `pto.tmov` targets tile_buf-to-tile_buf local domain moves.
+- **Implementation checks (A2A3)**
+  - Static tile shapes must match: `src.rows == dst.rows` and `src.cols == dst.cols`.
+  - Supported location pairs (compile-time checked):
+    - `loc=mat -> loc=left/right/bias/scaling`
+    - `loc=vec -> loc=vec`
+    - `loc=acc -> loc=mat` (including optional pre-quant / relu / fp variants via overloads)
+  - For `loc=acc -> loc=mat`, additional fractal and dtype constraints apply (for example `acc` uses accumulator-style layout, `mat` uses `fractal=512`, and only selected dtype conversions are legal).
+- **Implementation checks (A5)**
+  - For `loc=mat -> *`, static tile shapes must match; for some `loc=vec` moves, the effective copy size is the min of the source and destination valid regions.
+  - Supported location pairs include (target-dependent):
+    - `loc=mat -> loc=left/right/bias/scaling/scale`
+    - `loc=vec -> loc=vec` and `loc=vec -> loc=mat`
+    - `loc=acc -> loc=vec` and `loc=acc -> loc=mat` (including optional pre-quant / relu / fp variants via overloads)
+  - `loc=mat -> loc=left/right` has additional target-specific fractal and dtype constraints.
+  - `loc=acc -> loc=vec/mat` has additional target-specific fractal, dtype, and alignment constraints.
+  - `loc=mat -> loc=scale` has additional target-specific fractal and dtype constraints.
 
 **Hardware Mapping:**
 
@@ -625,8 +910,25 @@ For each element (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks tile_buf types and element type consistency
-- `tmp` is currently required (TBD)
+- **Implementation checks (A2A3)**
+  - Source and destination tile element type must match.
+  - The source tile must use `blayout=row_major`.
+  - Element size must be `1`, `2`, or `4` bytes.
+  - Supported element types are restricted per element width:
+    - 4 bytes: `i32`, `f32`
+    - 2 bytes: `i16`, `f16`, `bf16`
+    - 1 byte: `i8`
+  - The transpose domain is taken from the source tile valid region.
+- **Implementation checks (A5)**
+  - Source and destination tile element sizes must match.
+  - 32-byte alignment constraints are enforced on the major dimension of both input and output (for `blayout=row_major`, check `cols * sizeof(T) % 32 == 0`; for `blayout=col_major`, check `rows * sizeof(T) % 32 == 0`).
+  - Supported element types are restricted per element width:
+    - 4 bytes: `i32`, `f32`
+    - 2 bytes: `i16`, `f16`, `bf16`
+    - 1 byte: `i8`
+  - The implementation operates over the static tile shape (`rows/cols`) and does not consult the valid region.
+- **Temporary tile**:
+  - The C++ API requires `tmp`, but some implementations may not use it.
 
 **Hardware Mapping:**
 
@@ -639,7 +941,7 @@ pto.ttrans ins(%src, %tmp : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16, 
            outs(%dst : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16, v_row=16, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
 ```
 
-### 4.3 Matrix Compute Operations
+### 4.4 Matrix Compute Operations
 
 ##### `pto.tmatmul` - Matrix Multiply (Tile World)
 
@@ -664,7 +966,25 @@ For each (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier (shape/layout/element type legality is target-defined)
+- **Implementation checks (A2A3)**
+  - Supported `(dst element type, lhs element type, rhs element type)` triples:
+    - `(i32, i8, i8)`
+    - `(f32, f16, f16)`
+    - `(f32, f32, f32)`
+    - `(f32, bf16, bf16)`
+  - Shape constraints: `lhs.rows == dst.rows`, `lhs.cols == rhs.rows`, and `rhs.cols == dst.cols`.
+  - Tile locations: `lhs.loc=left`, `rhs.loc=right`, `dst.loc=acc`.
+  - Runtime: `m/k/n` (taken from `lhs valid row`, `lhs valid column`, `rhs valid column`) must be in `[1, 4095]`.
+- **Implementation checks (A5)**
+  - The destination element type must be `i32` or `f32`.
+    - If the destination element type is `i32`, the lhs and rhs element types must both be `i8`.
+    - If the destination element type is `f32`, the lhs/rhs element types support `f16`, `bf16`, `f32`, and selected fp8 pairs (target-defined).
+  - Shape constraints: `lhs.rows == dst.rows`, `lhs.cols == rhs.rows`, and `rhs.cols == dst.cols`.
+  - PTO-visible layout/fractal constraints:
+    - `lhs.loc=left`, `lhs.blayout=col_major`, `lhs.slayout=row_major`
+    - `rhs.loc=right`, `rhs.blayout=row_major`, `rhs.slayout=col_major`
+    - `dst.loc=acc`, `dst.blayout=col_major`, `dst.slayout=row_major`
+  - Runtime: `m/k/n` (taken from `lhs valid row`, `lhs valid column`, `rhs valid column`) must be in `[1, 4095]`.
 
 **Hardware Mapping:**
 
@@ -704,7 +1024,10 @@ For each (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- All constraints from `pto.tmatmul` apply to the `(Destination accumulator, Left matrix, Right matrix)` triple.
+- **A2/A3 and A5 notes:**
+  - `lhs valid row`, `lhs valid column`, and `rhs valid column` for `m/k/n`.
+  - `acc_in Matrix` is not validated by explicit assertions in the current implementations (target-defined behavior).
 
 **Hardware Mapping:**
 
@@ -745,7 +1068,13 @@ For each (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- All constraints from `pto.tmatmul` apply to the `(Destination accumulator, Left matrix, Right matrix)` triple.
+- **A2/A3 bias constraints:**
+  - `bias` element type must match `dst` element type.
+  - `bias` must use `loc=bias` and `rows=1`.
+- **A5 bias constraints:**
+  - `bias` element type must match `dst` element type.
+  - `bias` must use `loc=bias`, `rows=1`, and `blayout=row_major`.
 
 **Hardware Mapping:**
 
@@ -788,7 +1117,8 @@ For each (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier (scaling tile legality is target-defined)
+- **Implementation checks (A5)**
+  - `m/k/n` are taken from `lhs valid row`, `lhs valid column`, and `rhs valid column`.
 
 **Hardware Mapping:**
 
@@ -829,7 +1159,8 @@ dst = acc_in + (lhs * rhs)   // scaling tiles configure target-defined behavior
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A5)**
+  - `m/k/n` are taken from `lhs valid row`, `lhs valid column`, and `rhs valid column`.
 
 **Hardware Mapping:**
 
@@ -870,7 +1201,10 @@ dst = (lhs * rhs) + bias   // scaling tiles configure target-defined behavior
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A5)**
+  - `m/k/n` are taken from `lhs valid row`, `lhs valid column`, and `rhs valid column`.
+- **Bias form**:
+  - `bias` must use element type `f32`, `loc=bias`, and `rows=1` (the current implementation enforces this with compile-time checks).
 
 **Hardware Mapping:**
 
@@ -909,7 +1243,26 @@ For each row i:
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**
+  - Supported `(dst element type, lhs element type, rhs element type)` triples:
+    - `(i32, i8, i8)`
+    - `(f32, f16, f16)`
+    - `(f32, f32, f32)`
+    - `(f32, bf16, bf16)`
+  - Shape constraints: `lhs.rows == dst.rows`, `lhs.cols == rhs.rows`, and `rhs.cols == dst.cols`.
+  - Tile locations: `lhs.loc=left`, `rhs.loc=right`, `dst.loc=acc`.
+  - Runtime: `m` must be `1`; `k/n` (taken from `rhs valid row`, `rhs valid column`) must be in `[1, 4095]`.
+- **Implementation checks (A5)**
+  - The destination element type must be `i32` or `f32`.
+    - If the destination element type is `i32`, the lhs and rhs element types must both be `i8`.
+    - If the destination element type is `f32`, the lhs/rhs element types support `f16`, `bf16`, `f32`, and selected fp8 pairs (target-defined).
+  - Shape constraints: `lhs.rows == dst.rows`, `lhs.cols == rhs.rows`, and `rhs.cols == dst.cols`.
+  - PTO-visible layout/fractal constraints:
+    - `lhs.loc=left`, `lhs.blayout=col_major`, `lhs.slayout=row_major`
+    - `rhs.loc=right`, `rhs.blayout=row_major`, `rhs.slayout=col_major`
+    - `dst.loc=acc`, `dst.blayout=col_major`, `dst.slayout=row_major`
+  - No explicit runtime range checks on `m/k/n` are enforced in `TMATMUL_IMPL` on this target.
+  - Runtime: `m` must be `1`; `k/n` (taken from `rhs valid row`, `rhs valid column`) must be in `[1, 4095]`.
 
 **Hardware Mapping:**
 
@@ -947,7 +1300,27 @@ dst = acc_in + (lhs * rhs)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+
+- **Implementation checks (A2A3)**
+  - Supported `(dst element type, lhs element type, rhs element type)` triples:
+    - `(i32, i8, i8)`
+    - `(f32, f16, f16)`
+    - `(f32, f32, f32)`
+    - `(f32, bf16, bf16)`
+  - Shape constraints: `lhs.rows == dst.rows`, `lhs.cols == rhs.rows`, and `rhs.cols == dst.cols`.
+  - Tile locations: `lhs.loc=left`, `rhs.loc=right`, `dst.loc=acc`.
+  - Runtime: `m` must be `1`; `k/n` (taken from `rhs valid row`, `rhs valid column`) must be in `[1, 4095]`.
+- **Implementation checks (A5)**
+  - The destination element type must be `i32` or `f32`.
+    - If the destination element type is `i32`, the lhs and rhs element types must both be `i8`.
+    - If the destination element type is `f32`, the lhs/rhs element types support `f16`, `bf16`, `f32`, and selected fp8 pairs (target-defined).
+  - Shape constraints: `lhs.rows == dst.rows`, `lhs.cols == rhs.rows`, and `rhs.cols == dst.cols`.
+  - PTO-visible layout/fractal constraints:
+    - `lhs.loc=left`, `lhs.blayout=col_major`, `lhs.slayout=row_major`
+    - `rhs.loc=right`, `rhs.blayout=row_major`, `rhs.slayout=col_major`
+    - `dst.loc=acc`, `dst.blayout=col_major`, `dst.slayout=row_major`
+  - No explicit runtime range checks on `m/k/n` are enforced in `TMATMUL_IMPL` on this target.
+  - Runtime: `m` must be `1`; `k/n` (taken from `rhs valid row`, `rhs valid column`) must be in `[1, 4095]`.
 
 **Hardware Mapping:**
 
@@ -985,7 +1358,34 @@ dst = (lhs * rhs) + bias
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**
+  - Supported `(dst element type, lhs element type, rhs element type)` triples:
+    - `(i32, i8, i8)`
+    - `(f32, f16, f16)`
+    - `(f32, f32, f32)`
+    - `(f32, bf16, bf16)`
+  - Shape constraints: `lhs.rows == dst.rows`, `lhs.cols == rhs.rows`, and `rhs.cols == dst.cols`.
+  - Tile locations: `lhs.loc=left`, `rhs.loc=right`, `dst.loc=acc`.
+  - Runtime: `m` must be `1`; `k/n` (taken from `rhs valid row`, `rhs valid column`) must be in `[1, 4095]`.
+  - Bias checks:
+    - The bias tile element type must exactly match the result tile element type.
+    - The bias tile must be configured as a single row.
+    - The bias tile must use `loc=bias`.
+- **Implementation checks (A5)**
+  - The destination element type must be `i32` or `f32`.
+    - If the destination element type is `i32`, the lhs and rhs element types must both be `i8`.
+    - If the destination element type is `f32`, the lhs/rhs element types support `f16`, `bf16`, `f32`, and selected fp8 pairs (target-defined).
+  - Shape constraints: `lhs.rows == dst.rows`, `lhs.cols == rhs.rows`, and `rhs.cols == dst.cols`.
+  - PTO-visible layout/fractal constraints:
+    - `lhs.loc=left`, `lhs.blayout=col_major`, `lhs.slayout=row_major`
+    - `rhs.loc=right`, `rhs.blayout=row_major`, `rhs.slayout=col_major`
+    - `dst.loc=acc`, `dst.blayout=col_major`, `dst.slayout=row_major`
+  - No explicit runtime range checks on `m/k/n` are enforced in `TMATMUL_IMPL` on this target.
+  - Runtime: `m` must be `1`; `k/n` (taken from `rhs valid row`, `rhs valid column`) must be in `[1, 4095]`.
+  - Bias checks:
+    - The bias tile element type must exactly match the result tile element type.
+    - The bias tile must be configured as a single row.
+    - The bias tile must use `loc=bias`.
 
 **Hardware Mapping:**
 
@@ -1000,7 +1400,7 @@ pto.tgemv.bias ins(%a, %b, %bias : !pto.tile_buf<...>, !pto.tile_buf<...>, !pto.
 
 ---
 
-### 4.4 Vector Arithmetic Operations
+### 4.5 Vector Arithmetic Operations
 
 All vector arithmetic operations execute on the **Vector pipeline** (`PIPE_V`) and use `ins`/`outs` with tile buffers in the **VEC (UB)** memory space.
 
@@ -1052,8 +1452,12 @@ pto.tadd ins(<src0>, <src1> : <src0_type>, <src1_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src0`, `src1`, and `dst` must have same shapes and compatible element types
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `i16`, `f16`, `f32`.
+  - Tile must use row-major layout (`blayout=row_major`).
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i32`, `f32`, `i16`, `f16`, `bf16`, `i8`.
+  - Tile must use row-major layout (`blayout=row_major`).
 
 **Hardware Mapping:**
 
@@ -1107,8 +1511,16 @@ pto.tsub ins(<src0>, <src1> : <src0_type>, <src1_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src0`, `src1`, and `dst` must have same shapes and compatible element types
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `i16`, `f16`, `f32`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i32`, `i16`, `i8`, `f32`, `f16`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
 
 **Hardware Mapping:**
 
@@ -1161,8 +1573,18 @@ pto.tmul ins(<src0>, <src1> : <src0_type>, <src1_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src0`, `src1`, and `dst` must have same shapes and compatible element types
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `i16`, `f16`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i32`, `f32`, `i16`, `f16`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
 
 **Hardware Mapping:**
 
@@ -1217,8 +1639,18 @@ pto.tdiv ins(<src0>, <src1> : <src0_type>, <src1_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src0`, `src1`, and `dst` must have same shapes and compatible element types
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `f16`, `f32`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i32`, `f32`, `i16`, `f16`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
+- **Division-by-zero**:
+  - Behavior is target-defined.
 
 **Hardware Mapping:**
 
@@ -1271,8 +1703,16 @@ pto.tmax ins(<src0>, <src1> : <src0_type>, <src1_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src0`, `src1`, and `dst` must have same shapes and compatible element types
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `i16`, `f16`, `f32`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i32`, `i16`, `i8`, `f32`, `f16`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
 
 **Hardware Mapping:**
 
@@ -1325,8 +1765,16 @@ pto.tmin ins(<src0>, <src1> : <src0_type>, <src1_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src0`, `src1`, and `dst` must have same shapes and compatible element types
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `i16`, `f16`, `f32`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i32`, `i16`, `i8`, `f32`, `f16`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
 
 **Hardware Mapping:**
 
@@ -1379,8 +1827,17 @@ pto.trem ins(<src0>, <src1> : <src0_type>, <src1_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src0`, `src1`, and `dst` must have same shapes and compatible element types
+- The implementation uses `dst valid row` / `dst valid column` as the iteration domain.
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `i16`, `f16`, `f32`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i32`, `i16`, `f32`, `f16`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
 
 **Hardware Mapping:**
 
@@ -1437,7 +1894,13 @@ pto.tpartadd ins(<src0>, <src1> : <src0_type>, <src1_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**
+  - `dst/src0/src1` element types must be identical, and must be one of: `i32`, `i16`, `f16`, `f32`.
+  - All three tiles must use row-major layout (`blayout=row_major`).
+  - The implementation requires at least one input's valid region to match `dst`'s valid region, and the other's valid region not greater than `dst`'s valid region (otherwise it asserts).
+- **Implementation checks (A5)**
+  - `dst/src0/src1` element types must be identical, and must be one of: `i8`, `i16`, `i32`, `f16`, `f32`, `bf16`.
+  - Only certain partial-validity patterns are handled (e.g., one source equal to `dst` while the other is smaller by valid-rows or valid-cols); other patterns are not supported (target-defined behavior).
 
 **Hardware Mapping:**
 
@@ -1485,7 +1948,13 @@ The valid region is the intersection of each tile's valid rectangle defined by `
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**
+  - `dst/src0/src1` element types must be identical, and must be one of: `i32`, `i16`, `f16`, `f32`.
+  - All three tiles must use row-major layout (`blayout=row_major`).
+  - The implementation requires at least one input's valid region to match `dst`'s valid region, and the other input's valid region not greater than `dst`'s valid region (otherwise it asserts).
+- **Implementation checks (A5)**
+  - `dst/src0/src1` element types must be identical and must be one of: `i8`, `i16`, `i32`, `f16`, `bf16`, `f32`.
+  - Requires `src0` and `src1` valid region to be `<= dst` valid region in both dimensions; other patterns are not supported (target-defined behavior).
 
 **Hardware Mapping:**
 
@@ -1533,7 +2002,13 @@ The valid region is the intersection of each tile's valid rectangle defined by `
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**
+  - `dst/src0/src1` element types must be identical, and must be one of: `i32`, `i16`, `f16`, `f32`.
+  - All three tiles must use row-major layout (`blayout=row_major`).
+  - The implementation requires at least one input's valid region to match `dst`'s valid region, and the other input's valid region not greater than `dst`'s valid region (otherwise it asserts).
+- **Implementation checks (A5)**
+  - `dst/src0/src1` element types must be identical and must be one of: `i8`, `i16`, `i32`, `f16`, `bf16`, `f32`.
+  - Requires `src0` and `src1` valid region to be `<= dst` valid region in both dimensions; other patterns are not supported (target-defined behavior).
 
 **Hardware Mapping:**
 
@@ -1573,6 +2048,7 @@ For each element (i, j):
 |------|------|-------------|
 | `src0` | `pto.tile_buf` | Source tile buffer (input activations) |
 | `src1` | `pto.tile_buf` | Slope tile buffer (per-element negative slopes) |
+| `tmp` | `pto.tile_buf` | New temporary source tile buffer for A2/A3. This only a placehold parameter in A5, see examples|
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
@@ -1586,8 +2062,17 @@ pto.tprelu ins(<src0>, <src1> : <src0_type>, <src1_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - All operands must have same shapes and compatible element types
+- **Implementation checks (A2A3)**
+  - `dst/src0/src1` element types must be identical, and must be one of: `f16`, `f32`.
+  - `tmp` element types must be `u8`.
+  - All three tiles must use row-major layout (`blayout=row_major`).
+  - For `src0` `src1`: `src valid row == dst valid row` and `src valid column == dst valid column`.
+  - For A3, 2 source Tile, destination Tile, temporary space must in different memory range without overlapping.
+- **Implementation checks (A5)**
+  - `dst/src0/src1` element types must be identical and must be one of: `f16`, `f32`.
+  - All three tiles must use row-major layout (`blayout=row_major`).
+    - For `src0` `src1`: `src valid row == dst valid row` and `src valid column == dst valid column`.
+
 
 **Hardware Mapping:**
 
@@ -1597,7 +2082,24 @@ pto.tprelu ins(<src0>, <src1> : <src0_type>, <src1_type>)
 **Basic Example:**
 
 ```mlir
-pto.tprelu ins(%a, %slopes : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
+// A2/A3
+pto.tprelu ins(%a, %slopes, %tmp : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
+               v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+               fractal=512, pad=0>,
+               !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
+               v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+               fractal=512, pad=0>,
+               !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
+               v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+               fractal=512, pad=0>)
+           outs(%c : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
+               v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+               fractal=512, pad=0>)
+// A5 tmp reused out %c
+pto.tprelu ins(%a, %slopes, %c : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
+               v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+               fractal=512, pad=0>,
+               !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
                v_row=16, v_col=16, blayout=row_major, slayout=none_box,
                fractal=512, pad=0>,
                !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
@@ -1640,7 +2142,7 @@ For each element (i, j):
 | Name | Type | Description |
 |------|------|-------------|
 | `src` | `pto.tile_buf` | Source tile buffer containing the input data |
-| `scalar` | `AnyType` (e.g. `f32`, `f16`) | Scalar value to add to each element |
+| `scalar` | `ScalarType` (signless integer / float) | Scalar value to add to each element |
 | `dst` | `pto.tile_buf` | Destination tile buffer for the result |
 
 **Results:** None. The operation writes results into `dst` following the Destination-Passing Style (DPS) pattern.
@@ -1654,11 +2156,17 @@ pto.tadds ins(<src>, <scalar> : <src_type>, <scalar_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
-  - `scalar` type must be compatible with the element type of the tile buffers
-- Tile operands are `tile_buf` types; scalar is a builtin scalar type (e.g. `f32`)
-
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `int`, `i16`, `f16`, `f32`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i8`, `i16`, `i32`, `f16`, `f32`, `bf16`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
+  
 **Hardware Mapping:**
 
 - Executes on the **Vector pipeline** (`PIPE_V`)
@@ -1694,8 +2202,8 @@ For each element (i, j):
 | Name | Type | Description |
 |------|------|-------------|
 | `src` | `pto.tile_buf` | Source tile buffer |
-| `scalar` | `F32` | Scalar value to subtract |
-| `dst` | `pto.tile_buf` | Destination tile buffer |
+| `scalar` | `ScalarType` (signless integer / float) | Scalar value to subtract |
+| `dst` | `pto.tile_buf` | Destination tile buffer for the result |
 
 **Results:** None. Writes into `dst` via DPS pattern.
 
@@ -1708,9 +2216,16 @@ pto.tsubs ins(<src>, <scalar> : <src_type>, <scalar_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
-  - Tile operands are `tile_buf` types; scalar is a builtin scalar type (currently `f32`)
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `int`, `i16`, `f16`, `f32`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i8`, `i16`, `i32`, `f16`, `f32`, `bf16`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -1746,7 +2261,7 @@ For each element (i, j):
 | Name | Type | Description |
 |------|------|-------------|
 | `src` | `pto.tile_buf` | Source tile buffer |
-| `scalar` | `F32` | Scalar multiplier |
+| `scalar` | `ScalarType` (signless integer / float) | Scalar multiplier |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
@@ -1760,10 +2275,16 @@ pto.tmuls ins(<src>, <scalar> : <src_type>, <scalar_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
-  - Tile operands are rank-2 `tile_buf` types
-  - Tile operands are `tile_buf` types; scalar is a builtin scalar type (currently `f32`)
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `int`, `i16`, `f16`, `f16`, `f32`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i8`, `i16`, `i32`, `f16`, `f32`, `bf16`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -1800,7 +2321,7 @@ For each element (i, j):
 | Name | Type | Description |
 |------|------|-------------|
 | `src` | `AnyType` | Source tile buffer |
-| `scalar` | `AnyType` | Scalar divisor (or dividend in reverse mode) |
+| `scalar` | `ScalarType` (signless integer / float) | Scalar divisor (or dividend in reverse mode) |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
@@ -1819,11 +2340,18 @@ pto.tdivs ins(<scalar>, <src> : <scalar_type>, <src_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - Exactly one operand is a `tile_buf`, the other is a scalar
-  - `dst` must be a `tile_buf` type
-  - Tile operand and `dst` must have the same shape and element type
-  - Scalar type must be integer, float, or index, and must match the tile element type
+- **A2/A3 constraints (both overloads):**
+  - Tile element type must be one of: `i32`, `int`, `i16`, `f16`, `f16`, `f32`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
+- **A5 constraints (both overloads):**
+  - Tile element type must be one of: `i8`, `i16`, `i32`, `f16`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
+- **Division-by-zero**:
+  - Behavior is target-defined; on A5 the tile/scalar form maps to multiply-by-reciprocal and uses `1/0 -> +inf` for `scalar == 0`.
 
 **Hardware Mapping:**
 
@@ -1868,7 +2396,7 @@ For each element (i, j):
 | Name | Type | Description |
 |------|------|-------------|
 | `src` | `pto.tile_buf` | Source tile buffer |
-| `scalar` | `F32` | Scalar value |
+| `scalar` | `ScalarType` (signless integer / float) | Scalar value |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
@@ -1882,10 +2410,16 @@ pto.tmaxs ins(<src>, <scalar> : <src_type>, <scalar_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
-  - Tile operands are rank-2 `tile_buf` types
-  - Tile operands are `tile_buf` types; scalar is a builtin scalar type (currently `f32`)
+- **A2/A3 constraints (both overloads):**
+  - Tile element type must be one of: `i32`, `int`, `i16`, `f16`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid column == dst valid column`.
+- **A5 constraints (both overloads):**
+  - Tile element type must be one of: `i8`, `i16`, `i32`, `f16`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -1921,7 +2455,7 @@ For each element (i, j):
 | Name | Type | Description |
 |------|------|-------------|
 | `src` | `pto.tile_buf` | Source tile buffer |
-| `scalar` | `F32` | Scalar value |
+| `scalar` | `ScalarType` (signless integer / float) | Scalar value |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
@@ -1935,10 +2469,16 @@ pto.tmins ins(<src>, <scalar> : <src_type>, <scalar_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
-  - Tile operands are rank-2 `tile_buf` types
-  - Tile operands are `tile_buf` types; scalar is a builtin scalar type (currently `f32`)
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `int`, `i16`, `f16`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i8`, `i16`, `i32`, `f16`, `f32`, `bf16`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -1974,7 +2514,7 @@ For each element (i, j):
 | Name | Type | Description |
 |------|------|-------------|
 | `src` | `pto.tile_buf` | Source tile buffer |
-| `scalar` | `F32` | Scalar divisor |
+| `scalar` | `ScalarType` (signless integer / float) | Scalar divisor |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
@@ -1988,10 +2528,17 @@ pto.trems ins(<src>, <scalar> : <src_type>, <scalar_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
-  - Tile operands are rank-2 `tile_buf` types
-  - Scalar must be a floating-point type (textual form currently uses `f32`)
+- Division-by-zero behavior is target-defined; the CPU simulator asserts in debug builds.
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `int`, `i16`, `f16`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i8`, `i16`, `i32`, `f16`, `f32`, `bf16`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -2053,8 +2600,7 @@ pto.taddc ins(<src0>, <src1>, <src2> : <type0>, <type1>, <type2>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - All operands must have same shapes and compatible element types
+- The implementation uses `dst valid row` / `dst valid column` as the iteration domain.
 
 **Hardware Mapping:**
 
@@ -2111,8 +2657,7 @@ pto.tsubc ins(<src0>, <src1>, <src2> : <type0>, <type1>, <type2>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - All operands must have same shapes and compatible element types
+- The implementation uses `dst valid row` / `dst valid column` as the iteration domain.
 
 **Hardware Mapping:**
 
@@ -2154,7 +2699,7 @@ For each element (i, j):
 | Name | Type | Description |
 |------|------|-------------|
 | `src0` | `pto.tile_buf` | First source tile buffer |
-| `scalar` | `AnyType` | Scalar value |
+| `scalar` | `ScalarType` (signless integer / float) | Scalar value |
 | `src1` | `pto.tile_buf` | Second source tile buffer |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
@@ -2169,7 +2714,7 @@ pto.taddsc ins(<src0>, <scalar>, <src1> : <type0>, <scalar_type>, <type1>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- The implementation uses `dst valid row` / `dst valid column` as the iteration domain.
 
 **Hardware Mapping:**
 
@@ -2208,7 +2753,7 @@ For each element (i, j):
 | Name | Type | Description |
 |------|------|-------------|
 | `src0` | `pto.tile_buf` | First source tile buffer |
-| `scalar` | `F32` | Scalar value |
+| `scalar` | `ScalarType` (signless integer / float) | Scalar value |
 | `src1` | `pto.tile_buf` | Second source tile buffer |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
@@ -2223,7 +2768,7 @@ pto.tsubsc ins(<src0>, <scalar>, <src1> : <type0>, <scalar_type>, <type1>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- The implementation uses `dst valid row` / `dst valid column` as the iteration domain.
 
 **Hardware Mapping:**
 
@@ -2291,8 +2836,12 @@ pto.tabs ins(<src> : <src_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
+- **NPU constraints:**
+  - Tile element type must be one of: `f32` or `f16`;
+  - `src` and `dst` must use `loc=vec`;
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`;
+  - Runtime: `src` and `dst` must have the same valid region;
+  - Tiles must use `blayout=row_major`.
 
 **Hardware Mapping:**
 
@@ -2342,8 +2891,16 @@ pto.tneg ins(<src> : <src_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `int`, `i16`, `f16`, `f16`, `f32`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i8`, `i16`, `i32`, `f16`, `f32`, `bf16`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -2391,8 +2948,12 @@ pto.texp ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
+- **NPU constraints:**
+  - Tile element type must be one of: `f32` or `f16`;
+  - `src` and `dst` must use `loc=vec`;
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`;
+  - Runtime: `src` and `dst` must have the same valid region;
+  - Tiles must use `blayout=row_major`.
 
 **Hardware Mapping:**
 
@@ -2440,8 +3001,14 @@ pto.tlog ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
+- **NPU constraints:**
+  - Tile element type must be one of: `f32` or `f16`;
+  - `src` and `dst` must use `loc=vec`;
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`;
+  - `src` and `dst` must have the same valid region;
+  - Tiles must use `blayout=row_major`.
+- **Domain / NaN**:
+  - Domain behavior (e.g., `log(<=0)`) is target-defined.
 
 **Hardware Mapping:**
 
@@ -2489,8 +3056,14 @@ pto.tsqrt ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
+- **NPU constraints:**
+  - Tile element type must be one of: `f32` or `f16`;
+  - `src` and `dst` must use `loc=vec`;
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`;
+  - Runtime: `src` and `dst` must have the same valid region;
+  - Tiles must use `blayout=row_major`.
+- **Domain / NaN**:
+  - Behavior is target-defined (e.g., for negative inputs).
 
 **Hardware Mapping:**
 
@@ -2538,8 +3111,14 @@ pto.trsqrt ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
+- **NPU constraints:**
+  - Tile element type must be one of: `f32` or `f16`;
+  - `src` and `dst` must use `loc=vec`;
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`;
+  - Runtime: `src` and `dst` must have the same valid region;
+  - Tiles must use `blayout=row_major`.
+- **Domain / NaN**:
+  - Behavior is target-defined (e.g., for `src == 0` or negative inputs).
 
 **Hardware Mapping:**
 
@@ -2587,8 +3166,15 @@ pto.trecip ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
+- **NPU constraints:**
+  - Tile element type must be one of: `f32` or `f16`;
+  - Tile must use `loc=vec`;
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`;
+  - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`;
+  - Tile must use row-major layout (`blayout=row_major`).
+  - A3's TRECIP instruction does not support setting the source Tile and destination Tile to the same memory.
+- **Domain / NaN**:
+  - Division-by-zero behavior is target-defined; the CPU simulator asserts in debug builds.
 
 **Hardware Mapping:**
 
@@ -2636,8 +3222,18 @@ pto.trelu ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `f16`, `f32`, `i32`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src` and `dst` tiles should have the same `validRow/validCol`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `f16`, `f32`, `i32`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src` and `dst` tiles should have the same `validRow/validCol`.
 
 **Hardware Mapping:**
 
@@ -2687,8 +3283,16 @@ pto.tlrelu ins(<src>, <slope> : <src_type>, <slope_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that checks:
-  - `src` and `dst` must have same shapes and element types
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `f16`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `0 < valid row <= rows` and `0 < valid column <= cols`.
+  - Runtime: `src` and `dst` tiles should have the same `validRow/validCol`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `f16`, `f32`.
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - Runtime: `src` and `dst` tiles should have the same `validRow/validCol`.
 
 **Hardware Mapping:**
 
@@ -2708,7 +3312,7 @@ pto.tlrelu ins(%a, %slope : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
 
 ---
 
-### 4.5 Reduction Operations
+### 4.6 Reduction Operations
 
 Reduce along rows or columns of a tile. All execute on the **Vector pipeline** (`PIPE_V`).
 
@@ -2751,9 +3355,30 @@ pto.trowsum ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
-- `dst` should have a single column (or compatible shape for row reduction output)
+- **NPU constraints:**
 
+- **Implementation checks (A2A3)**
+  - `src` and `dst` must use `loc=vec`.
+  - `src` must use ND-style tile layout (`blayout=row_major`, `slayout=none_box`).
+  - Tile layout of `dst`:
+    - **Recommended**: a DN-style 1D column vector tile (`cols=1`, `blayout=col_major`)
+    - **Legacy**: an ND-style 2D tile with `valid column == 1`
+  - Data types: `f16` or `f32`.
+  - Element type consistency: `src_type == dst_type`.
+  - Valid checks:
+    - `src valid column != 0` and `src valid row != 0`.
+    - `src valid row == dst valid row` (the output valid row must match the input valid row).
+- **Implementation checks (A5)**
+  - `src` and `dst` must use `loc=vec`.
+  - `src` must use ND-style tile layout (`blayout=row_major`, `slayout=none_box`).
+  - Tile layout of `dst`:
+    - **Recommended**: a DN-style 1D column vector tile (`cols=1`, `blayout=col_major`)
+    - **Legacy**: an ND-style 2D tile with `valid column == 1`
+  - Data types: `f16` or `f32`.
+  - Element type consistency: `src_type == dst_type`.
+  - Valid checks:
+    - `src valid column != 0` and `src valid row != 0`.
+    - `src valid row == dst valid row` (the output valid row must match the input valid row).
 **Hardware Mapping:**
 
 - Executes on the **Vector pipeline** (`PIPE_V`)
@@ -2800,7 +3425,30 @@ pto.trowmax ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **NPU constraints:**
+
+- **Implementation checks (A2A3)**
+  - `src` and `dst` must use `loc=vec`.
+  - `src` must use ND-style tile layout (`blayout=row_major`, `slayout=none_box`).
+  - Tile layout of `dst`:
+    - **Recommended**: a DN-style 1D column vector tile (`cols=1`, `blayout=col_major`)
+    - **Legacy**: an ND-style 2D tile with `valid column == 1`
+  - Data types: `f16` or `f32`.
+  - Element type consistency: `src_type == dst_type`.
+  - Runtime valid checks:
+    - `src valid column != 0` and `src valid row != 0`.
+    - `src valid row == dst valid row` (the output valid row must match the input valid row).
+- **Implementation checks (A5)**
+  - `src` and `dst` must use `loc=vec`.
+  - `src` must use ND-style tile layout (`blayout=row_major`, `slayout=none_box`).
+  - Tile layout of `dst`:
+    - **Recommended**: a DN-style 1D column vector tile (`cols=1`, `blayout=col_major`)
+    - **Legacy**: an ND-style 2D tile with `valid column == 1`
+  - Data types: `f16` or `f32`.
+  - Element type consistency: `src_type == dst_type`.
+  - Runtime valid checks:
+    - `src valid column != 0` and `src valid row != 0`.
+    - `src valid row == dst valid row` (the output valid row must match the input valid row).
 
 **Hardware Mapping:**
 
@@ -2850,7 +3498,30 @@ pto.trowmin ins(<src>, <tmp> : <src_type>, <tmp_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **NPU constraints:**
+
+- **Implementation checks (A2A3)**
+  - `src` and `dst` must use `loc=vec`.
+  - `src` must use ND-style tile layout (`blayout=row_major`, `slayout=none_box`).
+  - Tile layout of `dst`:
+    - **Recommended**: a DN-style 1D column vector tile (`cols=1`, `blayout=col_major`)
+    - **Legacy**: an ND-style 2D tile with `valid column == 1`
+  - Data types: `f16` or `f32`.
+  - Element type consistency: `src_type == dst_type`.
+  - Runtime valid checks:
+    - `src valid column != 0` and `src valid row != 0`.
+    - `src valid row == dst valid row` (the output valid row must match the input valid row).
+- **Implementation checks (A5)**
+  - `src` and `dst` must use `loc=vec`.
+  - `src` must use ND-style tile layout (`blayout=row_major`, `slayout=none_box`).
+  - Tile layout of `dst`:
+    - **Recommended**: a DN-style 1D column vector tile (`cols=1`, `blayout=col_major`)
+    - **Legacy**: an ND-style 2D tile with `valid column == 1`
+  - Data types: `f16` or `f32`.
+  - Element type consistency: `src_type == dst_type`.
+  - Runtime valid checks:
+    - `src valid column != 0` and `src valid row != 0`.
+    - `src valid row == dst valid row` (the output valid row must match the input valid row).
 
 **Hardware Mapping:**
 
@@ -2904,7 +3575,16 @@ pto.tcolsum ins(<src>, <tmp> : <src_type>, <tmp_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3):**
+- `src`, `tmp`, and `dst` must use `loc=vec`.
+- All tiles must use ND-style layout (`blayout=row_major`, `slayout=none_box`).
+- `src_type` must be one of `f16`, `f32`, `i16`, `i32`, and `dst_type == tmp_type == src_type`.
+- `src valid column == dst valid column`;
+- **Implementation checks (A5):**
+- `src`, `tmp`, and `dst` must use `loc=vec`.
+- All tiles must use ND-style layout (`blayout=row_major`, `slayout=none_box`).
+- `src_type` must be one of `f16`, `f32`, `i8`, `i16`, `i32`,`bf16`, and `dst_type == tmp_type == src_type`.
+- `src valid row` and `src valid column` must be non-zero; `src valid column == dst valid column` is required.
 
 **Hardware Mapping:**
 
@@ -2955,7 +3635,16 @@ pto.tcolmax ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3):**
+- `src`, `tmp`, and `dst` must use `loc=vec`.
+- All tiles must use ND-style layout (`blayout=row_major`, `slayout=none_box`).
+- `src_type` must be one of `f16`, `f32`, `i16`, `i32`, and `dst_type == tmp_type == src_type`.
+- `src valid column == dst valid column`;
+- **Implementation checks (A5):**
+- `src`, `tmp`, and `dst` must use `loc=vec`.
+- All tiles must use ND-style layout (`blayout=row_major`, `slayout=none_box`).
+- `src_type` must be one of `f16`, `f32`, `i8`, `i16`, `i32`,`bf16`, and `dst_type == tmp_type == src_type`.
+- `src valid row` and `src valid column` must be non-zero; `src valid column == dst valid column` is required.
 
 **Hardware Mapping:**
 
@@ -3003,7 +3692,16 @@ pto.tcolmin ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3):**
+- `src`, `tmp`, and `dst` must use `loc=vec`.
+- All tiles must use ND-style layout (`blayout=row_major`, `slayout=none_box`).
+- `src_type` must be one of `f16`, `f32`, `i16`, `i32`, and `dst_type == tmp_type == src_type`.
+- `src valid column == dst valid column`;
+- **Implementation checks (A5):**
+- `src`, `tmp`, and `dst` must use `loc=vec`.
+- All tiles must use ND-style layout (`blayout=row_major`, `slayout=none_box`).
+- `src_type` must be one of `f16`, `f32`, `i8`, `i16`, `i32`,`bf16`, and `dst_type == tmp_type == src_type`.
+- `src valid row` and `src valid column` must be non-zero; `src valid column == dst valid column` is required.
 
 **Hardware Mapping:**
 
@@ -3023,7 +3721,7 @@ pto.tcolmin ins(%src : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
 
 ---
 
-### 4.6 Broadcast Operations
+### 4.7 Broadcast Operations
 
 Broadcast values across rows or columns. All execute on the **Vector pipeline** (`PIPE_V`).
 
@@ -3031,9 +3729,15 @@ Broadcast values across rows or columns. All execute on the **Vector pipeline** 
 |----|----------|
 | `pto.trowexpand` | Broadcast `src[i,0]` across row `i` |
 | `pto.tcolexpand` | Broadcast `src[0,j]` across column `j` |
+| `pto.tcolexpandmul` | `dst[i,j] = src0[i,j] * src1[0,j]` |
+| `pto.tcolexpanddiv` | `dst[i,j] = src0[i,j] / src1[0,j]` |
+| `pto.tcolexpandsub` | `dst[i,j] = src0[i,j] - src1[0,j]` |
+| `pto.tcolexpandmax` | `dst[i,j] = max(src0[i,j], src1[0,j])` |
+| `pto.tcolexpandmin` | `dst[i,j] = min(src0[i,j], src1[0,j])` |
 | `pto.trowexpandmul` | `dst[i,j] = src0[i,j] * src1[i,0]` |
 | `pto.trowexpanddiv` | `dst[i,j] = src0[i,j] / src1[i,0]` |
 | `pto.trowexpandsub` | `dst[i,j] = src0[i,j] - src1[i,0]` |
+| `pto.trowexpandadd` | `dst[i,j] = src0[i,j] + src1[i,0]` |
 | `pto.texpands` | Broadcast scalar to all elements of dst |
 
 ---
@@ -3066,7 +3770,14 @@ pto.trowexpand ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **NPU constraints:**
+
+- `src` and `dst` must use `loc=vec`.
+- `src` must `slayout=none_box`.
+- `dst` must use ND-style layout (`blayout=row_major`, `slayout=none_box`).
+- `dst_type == src_type`
+- Data type: A2/A3/A5 element types must be one of: `i8` or `i16` or `i32` or `f16` or `bf16` or `f32`.
+- requires `src valid row == dst valid row` and requires `src valid row != 0 && src valid column != 0 && dst valid row != 0 && dst valid column != 0`.
 
 **Hardware Mapping:**
 
@@ -3114,7 +3825,11 @@ pto.tcolexpand ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- `src` and `dst` must use `loc=vec`.
+- Both `src` and `dst` must use ND-style layout (`blayout=row_major`, `slayout=none_box`).
+- `dst_type == src_type`
+- Data type: A2/A3/A5 element types must be one of: `i8` or `i16` or `i32` or `f16` or `bf16` or `f32`.
+- requires `src valid column == dst valid column`
 
 **Hardware Mapping:**
 
@@ -3130,6 +3845,290 @@ pto.tcolexpand ins(%src : !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=16,
              outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
                    v_row=16, v_col=16, blayout=row_major, slayout=none_box,
                    fractal=512, pad=0>)
+```
+
+---
+
+##### `pto.tcolexpandmul` - Column-wise Broadcast Multiply
+
+**Summary:** Multiplies each element of `src0` by a per-column scalar from `src1`.
+
+**Semantics:**
+
+```
+For each element (i, j):
+    dst[i, j] = src0[i, j] * src1[0, j]
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `src0` | `pto.tile_buf` | Source tile buffer |
+| `src1` | `pto.tile_buf` | Per-column scalar vector |
+| `dst` | `pto.tile_buf` | Destination tile buffer |
+
+**Results:** None. Writes into `dst` via DPS pattern.
+
+**Assembly Format:**
+
+```
+pto.tcolexpandmul ins(<src0>, <src1> : <src0_type>, <src1_type>)
+                  outs(<dst> : <dst_type>)
+```
+
+**Constraints & Verification:**
+
+- **Implementation checks**:
+  - `src0`, `src1`, `dst` must share the same element type and the type must be `f16` or `f32`.
+  - `src0` and `dst` must have the same shape and the same `valid_shape`.
+  - `src0`, `src1`, `dst` must use row-major layout (`blayout=row_major`).
+  - `src1 valid_shape[1]` must equal `dst valid_shape[1]`.
+**Hardware Mapping:**
+
+- Executes on the **Vector pipeline** (`PIPE_V`)
+- Operates on data in the **VEC (UB)** memory space
+
+**Basic Example:**
+
+```mlir
+pto.tcolexpandmul ins(%src0, %src1 : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>,
+                      !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=16,
+                      v_row=1, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>)
+                  outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>)
+```
+
+---
+
+##### `pto.tcolexpanddiv` - Column-wise Broadcast Divide
+
+**Summary:** Divides each element of `src0` by a per-column scalar from `src1`.
+
+**Semantics:**
+
+```
+For each element (i, j):
+    dst[i, j] = src0[i, j] / src1[0, j]
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `src0` | `pto.tile_buf` | Source tile buffer |
+| `src1` | `pto.tile_buf` | Per-column scalar vector (divisor) |
+| `dst` | `pto.tile_buf` | Destination tile buffer |
+
+**Results:** None. Writes into `dst` via DPS pattern.
+
+**Assembly Format:**
+
+```
+pto.tcolexpanddiv ins(<src0>, <src1> : <src0_type>, <src1_type>)
+                  outs(<dst> : <dst_type>)
+```
+
+**Constraints & Verification:**
+
+- **Implementation checks**:
+  - `src0`, `src1`, `dst` must share the same element type and the type must be `f16` or `f32`.
+  - `src0` and `dst` must have the same shape and the same `valid_shape`.
+  - `src0`, `src1`, `dst` must use row-major layout (`blayout=row_major`).
+  - `src1 valid_shape[1]` must equal `dst valid_shape[1]` (one scalar per destination column).
+
+**Hardware Mapping:**
+
+- Executes on the **Vector pipeline** (`PIPE_V`)
+- Operates on data in the **VEC (UB)** memory space
+
+**Basic Example:**
+
+```mlir
+pto.tcolexpanddiv ins(%src0, %src1 : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>,
+                      !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=16,
+                      v_row=1, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>)
+                  outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>)
+```
+
+---
+
+##### `pto.tcolexpandsub` - Column-wise Broadcast Subtract
+
+**Summary:** Subtracts a per-column scalar from `src1` from each element of `src0`.
+
+**Semantics:**
+
+```
+For each element (i, j):
+    dst[i, j] = src0[i, j] - src1[0, j]
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `src0` | `pto.tile_buf` | Source tile buffer |
+| `src1` | `pto.tile_buf` | Per-column scalar vector (subtrahend) |
+| `dst` | `pto.tile_buf` | Destination tile buffer |
+
+**Results:** None. Writes into `dst` via DPS pattern.
+
+**Assembly Format:**
+
+```
+pto.tcolexpandsub ins(<src0>, <src1> : <src0_type>, <src1_type>)
+                  outs(<dst> : <dst_type>)
+```
+
+**Constraints & Verification:**
+
+- **Implementation checks**:
+  - `src0`, `src1`, `dst` must share the same element type and the type must be `f16` or `f32`.
+  - `src0` and `dst` must have the same shape and the same `valid_shape`.
+  - `src0`, `src1`, `dst` must use row-major layout (`blayout=row_major`).
+  - `src1 valid_shape[1]` must equal `dst valid_shape[1]` (one scalar per destination column).
+
+**Hardware Mapping:**
+
+- Executes on the **Vector pipeline** (`PIPE_V`)
+- Operates on data in the **VEC (UB)** memory space
+
+**Basic Example:**
+
+```mlir
+pto.tcolexpandsub ins(%src0, %src1 : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>,
+                      !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=16,
+                      v_row=1, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>)
+                  outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>)
+```
+
+---
+
+##### `pto.tcolexpandmax` - Column-wise Broadcast Max
+
+**Summary:** Takes the elementwise maximum of `src0` and a per-column scalar from `src1`.
+
+**Semantics:**
+
+```
+For each element (i, j):
+    dst[i, j] = max(src0[i, j], src1[0, j])
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `src0` | `pto.tile_buf` | Source tile buffer |
+| `src1` | `pto.tile_buf` | Per-column scalar vector |
+| `dst` | `pto.tile_buf` | Destination tile buffer |
+
+**Results:** None. Writes into `dst` via DPS pattern.
+
+**Assembly Format:**
+
+```
+pto.tcolexpandmax ins(<src0>, <src1> : <src0_type>, <src1_type>)
+                  outs(<dst> : <dst_type>)
+```
+
+**Constraints & Verification:**
+
+- **Implementation checks**:
+  - `src0`, `src1`, `dst` must share the same element type and the type must be `f16` or `f32`.
+  - `src0` and `dst` must have the same shape and the same `valid_shape`.
+  - `src0`, `src1`, `dst` must use row-major layout (`blayout=row_major`).
+  - `src1 valid_shape[1]` must equal `dst valid_shape[1]`.
+
+**Hardware Mapping:**
+
+- Executes on the **Vector pipeline** (`PIPE_V`)
+- Operates on data in the **VEC (UB)** memory space
+
+**Basic Example:**
+
+```mlir
+pto.tcolexpandmax ins(%src0, %src1 : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>,
+                      !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=16,
+                      v_row=1, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>)
+                  outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>)
+```
+
+---
+
+##### `pto.tcolexpandmin` - Column-wise Broadcast Min
+
+**Summary:** Takes the elementwise minimum of `src0` and a per-column scalar from `src1`.
+
+**Semantics:**
+
+```
+For each element (i, j):
+    dst[i, j] = min(src0[i, j], src1[0, j])
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `src0` | `pto.tile_buf` | Source tile buffer |
+| `src1` | `pto.tile_buf` | Per-column scalar vector |
+| `dst` | `pto.tile_buf` | Destination tile buffer |
+
+**Results:** None. Writes into `dst` via DPS pattern.
+
+**Assembly Format:**
+
+```
+pto.tcolexpandmin ins(<src0>, <src1> : <src0_type>, <src1_type>)
+                  outs(<dst> : <dst_type>)
+```
+
+**Constraints & Verification:**
+
+- **Implementation checks**:
+  - `src0`, `src1`, `dst` must share the same element type and the type must be `f16` or `f32`.
+  - `src0` and `dst` must have the same shape and the same `valid_shape`.
+  - `src0`, `src1`, `dst` must use row-major layout (`blayout=row_major`).
+  - `src1 valid_shape[1]` must equal `dst valid_shape[1]`.
+
+**Hardware Mapping:**
+
+- Executes on the **Vector pipeline** (`PIPE_V`)
+- Operates on data in the **VEC (UB)** memory space
+
+**Basic Example:**
+
+```mlir
+pto.tcolexpandmin ins(%src0, %src1 : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>,
+                      !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=16,
+                      v_row=1, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>)
+                  outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>)
 ```
 
 ---
@@ -3151,6 +4150,7 @@ For each element (i, j):
 |------|------|-------------|
 | `src0` | `pto.tile_buf` | Source tile buffer |
 | `src1` | `pto.tile_buf` | Per-row scalar vector |
+| `tmp` | `Optional<pto.tile_buf>` | Optional scratch tile used by the tmp-taking pto-isa overload |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
@@ -3158,14 +4158,17 @@ For each element (i, j):
 **Assembly Format:**
 
 ```
-pto.trowexpandmul ins(<src0>, <src1> : <src0_type>, <src1_type>)
+pto.trowexpandmul ins(<src0>, <src1>[, <tmp>] : <src0_type>, <src1_type>[, <tmp_type>])
                   outs(<dst> : <dst_type>)
 ```
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
-
+- **Implementation checks**:
+  - `dst`, `src0`, and `src1` must have the same element type.
+  - The shared element type must be one of: `f16`, `f32`.
+  - `dst` must use row-major layout (`blayout=row_major`).
+ 
 **Hardware Mapping:**
 
 - Executes on the **Vector pipeline** (`PIPE_V`)
@@ -3174,11 +4177,14 @@ pto.trowexpandmul ins(<src0>, <src1> : <src0_type>, <src1_type>)
 **Basic Example:**
 
 ```mlir
-pto.trowexpandmul ins(%src0, %src1 : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+pto.trowexpandmul ins(%src0, %src1, %tmp : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
                       v_row=16, v_col=16, blayout=row_major, slayout=none_box,
                       fractal=512, pad=0>,
                       !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=1,
                       v_row=16, v_col=1, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>,
+                      !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
                       fractal=512, pad=0>)
                   outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
                       v_row=16, v_col=16, blayout=row_major, slayout=none_box,
@@ -3204,6 +4210,7 @@ For each element (i, j):
 |------|------|-------------|
 | `src0` | `pto.tile_buf` | Source tile buffer |
 | `src1` | `pto.tile_buf` | Per-row scalar vector (divisor) |
+| `tmp` | `Optional<pto.tile_buf>` | Optional scratch tile used by the tmp-taking pto-isa overload |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
@@ -3211,13 +4218,16 @@ For each element (i, j):
 **Assembly Format:**
 
 ```
-pto.trowexpanddiv ins(<src0>, <src1> : <src0_type>, <src1_type>)
+pto.trowexpanddiv ins(<src0>, <src1>[, <tmp>] : <src0_type>, <src1_type>[, <tmp_type>])
                   outs(<dst> : <dst_type>)
 ```
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks**:
+  - `dst`, `src0`, and `src1` must have the same element type.
+  - The shared element type must be one of: `f16`, `f32`.
+  - `dst` must use row-major layout (`blayout=row_major`).
 
 **Hardware Mapping:**
 
@@ -3227,11 +4237,14 @@ pto.trowexpanddiv ins(<src0>, <src1> : <src0_type>, <src1_type>)
 **Basic Example:**
 
 ```mlir
-pto.trowexpanddiv ins(%src0, %src1 : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+pto.trowexpanddiv ins(%src0, %src1, %tmp : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
                       v_row=16, v_col=16, blayout=row_major, slayout=none_box,
                       fractal=512, pad=0>,
                       !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=1,
                       v_row=16, v_col=1, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>,
+                      !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
                       fractal=512, pad=0>)
                   outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
                       v_row=16, v_col=16, blayout=row_major, slayout=none_box,
@@ -3257,6 +4270,7 @@ For each element (i, j):
 |------|------|-------------|
 | `src0` | `pto.tile_buf` | Source tile buffer |
 | `src1` | `pto.tile_buf` | Per-row scalar vector (subtrahend) |
+| `tmp` | `Optional<pto.tile_buf>` | Optional scratch tile used by the tmp-taking pto-isa overload |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
@@ -3264,13 +4278,16 @@ For each element (i, j):
 **Assembly Format:**
 
 ```
-pto.trowexpandsub ins(<src0>, <src1> : <src0_type>, <src1_type>)
+pto.trowexpandsub ins(<src0>, <src1>[, <tmp>] : <src0_type>, <src1_type>[, <tmp_type>])
                   outs(<dst> : <dst_type>)
 ```
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks**:
+  - `dst`, `src0`, and `src1` must have the same element type.
+  - The shared element type must be one of: `f16`, `f32`.
+  - `dst` must use row-major layout (`blayout=row_major`).
 
 **Hardware Mapping:**
 
@@ -3280,11 +4297,74 @@ pto.trowexpandsub ins(<src0>, <src1> : <src0_type>, <src1_type>)
 **Basic Example:**
 
 ```mlir
-pto.trowexpandsub ins(%src0, %src1 : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+pto.trowexpandsub ins(%src0, %src1, %tmp : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
                       v_row=16, v_col=16, blayout=row_major, slayout=none_box,
                       fractal=512, pad=0>,
                       !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=1,
                       v_row=16, v_col=1, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>,
+                      !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>)
+                  outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>)
+```
+
+---
+
+##### `pto.trowexpandadd` - Row-wise Broadcast Add
+
+**Summary:** Adds a per-row scalar from `src1` to each row of `src0`.
+
+**Semantics:**
+
+```
+For each element (i, j):
+    dst[i, j] = src0[i, j] + src1[i, 0]
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `src0` | `pto.tile_buf` | Source tile buffer |
+| `src1` | `pto.tile_buf` | Per-row scalar vector |
+| `dst` | `pto.tile_buf` | Destination tile buffer |
+
+**Results:** None. Writes into `dst` via DPS pattern.
+
+**Assembly Format:**
+
+```
+pto.trowexpandadd ins(<src0>, <src1> : <src0_type>, <src1_type>)
+                  outs(<dst> : <dst_type>)
+```
+
+**Constraints & Verification:**
+
+- **Implementation checks**:
+  - `dst`, `src0`, and `src1` must have the same element type.
+  - The shared element type must be one of: `f16`, `f32`.
+  - `src0` and `dst` must have the same shape and the same `valid_shape`.
+  - `src0` and `dst` must use row-major layout (`blayout=row_major`).
+  - `src1 valid_shape[0]` must equal `dst valid_shape[0]`.
+  - If `src1` is row-major: `src1 valid_shape[1] == 32 / sizeof(dtype)` (`16` for `f16`, `8` for `f32`).
+  - If `src1` is not row-major: `src1 valid_shape[1] == 1`.
+
+**Hardware Mapping:**
+
+- Executes on the **Vector pipeline** (`PIPE_V`)
+- Operates on data in the **VEC (UB)** memory space
+
+**Basic Example:**
+
+```mlir
+pto.trowexpandadd ins(%src0, %src1 : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
+                      v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+                      fractal=512, pad=0>,
+                      !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=1,
+                      v_row=16, v_col=1, blayout=col_major, slayout=none_box,
                       fractal=512, pad=0>)
                   outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16,
                       v_row=16, v_col=16, blayout=row_major, slayout=none_box,
@@ -3308,7 +4388,7 @@ For each element (i, j):
 
 | Name | Type | Description |
 |------|------|-------------|
-| `scalar` | `AnyTypeOf<[F16, F32, I16, I32, I8, UI8, UI16, UI32]>` | Scalar value to broadcast |
+| `scalar` | `ScalarType` (signless integer / float) | Scalar value to broadcast |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
@@ -3321,8 +4401,17 @@ pto.texpands ins(<scalar> : <scalar_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
-- Supported scalar types: `f16`, `f32`, `i16`, `i32`, `i8`, `ui8`, `ui16`, `ui32`
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i32`, `i16`, `f16`, `f32`.
+  - Tile must use `loc=vec` or `loc=mat`.
+  - If `loc=vec`:
+   - Tile must use row-major layout (`blayout=row_major`).
+   - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i8`, `i16`, `i32`, `f16`, `f32`.
+  - Tile must use `loc=vec` or `loc=mat`.
+  - If `loc=vec`:
+   - Valid bounds: `valid row <= rows` and `valid column <= cols`.
 
 **Hardware Mapping:**
 
@@ -3341,7 +4430,7 @@ pto.texpands ins(%scalar : f32)
 
 ---
 
-### 4.7 Compare & Select Operations
+### 4.8 Compare & Select Operations
 
 #### CmpMode
 
@@ -3391,7 +4480,14 @@ pto.tcmp ins(<src0>, <src1> {cmpMode = <mode>} : <type0>, <type1>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**:
+  - Input type must be one of: `i32`, `f16`, `f32`.
+  - Output type must be `i8`.
+  - `src0/src1/dst` must use `loc=vec`.
+  - Valid bounds: `src valid row <= src.rows` and `src valid column <= src.cols`.
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+- **Implementation checks (A5)**:
+  - Input type must be one of: `i32`, `i16`, `i8`, `f32`, `f16`.
 
 **Hardware Mapping:**
 
@@ -3431,7 +4527,7 @@ For each element (i, j):
 | Name | Type | Description |
 |------|------|-------------|
 | `src` | `pto.tile_buf` | Tile operand |
-| `scalar` | `AnyFloat/AnyInteger/Index` | Scalar value to compare against |
+| `scalar` | `ScalarType` (signless integer / float)| Scalar value to compare against |
 | `cmpMode` | `CmpModeAttr` (default: EQ) | Comparison mode |
 | `dst` | `pto.tile_buf` | Destination mask |
 
@@ -3439,7 +4535,16 @@ For each element (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**:
+  - Input type must be one of: `i32`, `f16`, `f32`, `i16`.
+  - `src` and `dst` must use `loc=vec`.
+  - Static valid bounds: `src valid row <= src.rows` and `src valid column <= src.cols`.
+  - `src` and `dst` must have the same valid row.
+- **Implementation checks (A5)**:
+  - Input type must be one of: `i32`, `f16`, `f32`, `i16`, `i8`.
+  - `src` and `dst` must use `loc=vec`.
+  - Static valid bounds: `src valid row <= src.rows`, `src valid column <= src.cols`, `dst valid row <= dst.rows`, and `dst valid column <= dst.cols`.
+  - `src` and `dst` must have the same valid row.
 
 **Hardware Mapping:**
 
@@ -3478,6 +4583,7 @@ For each element (i, j):
 | `mask` | `pto.tile_buf` | Predicate mask |
 | `src0` | `pto.tile_buf` | Value when mask is true |
 | `src1` | `pto.tile_buf` | Value when mask is false |
+| `tmp` | `pto.tile_buf` | Temporary scratch tile required by the current DPS form |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
@@ -3485,13 +4591,20 @@ For each element (i, j):
 **Assembly Format:**
 
 ```
-pto.tsel ins(<mask>, <src0>, <src1> : <mask_type>, <type0>, <type1>)
+pto.tsel ins(<mask>, <src0>, <src1>, <tmp> : <mask_type>, <type0>, <type1>, <tmp_type>)
          outs(<dst> : <dst_type>)
 ```
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**:
+  - `src0`, `src1`, and `dst` must have the same element type.
+  - The shared element type must be a 16-bit or 32-bit type supported by PTO IR: `i16`, `i32`, `f16`, or `f32`.
+  - `src0`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
+- **Implementation checks (A5)**:
+  - `src0`, `src1`, and `dst` must have the same element type.
+  - The shared element type must be an 8-bit, 16-bit, or 32-bit type supported by PTO IR: `i8`, `i16`, `i32`, `f16`, or `f32`.
+  - `src0`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
 
 **Hardware Mapping:**
 
@@ -3501,7 +4614,10 @@ pto.tsel ins(<mask>, <src0>, <src1> : <mask_type>, <type0>, <type1>)
 **Basic Example:**
 
 ```mlir
-pto.tsel ins(%mask, %a, %b : !pto.tile_buf<loc=vec, dtype=i8, rows=16, cols=16,
+pto.tsel ins(%mask, %a, %b, %tmp : !pto.tile_buf<loc=vec, dtype=i8, rows=16, cols=16,
+             v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+             fractal=512, pad=0>,
+             !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
              v_row=16, v_col=16, blayout=row_major, slayout=none_box,
              fractal=512, pad=0>,
              !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
@@ -3519,28 +4635,46 @@ pto.tsel ins(%mask, %a, %b : !pto.tile_buf<loc=vec, dtype=i8, rows=16, cols=16,
 
 #### `pto.tsels`
 
-**Summary:** Selects one of two source tiles using a scalar selection mode (global select).
+**Summary:** Selects between a source tile and a scalar using a mask tile.
 
 **Semantics:**
 
 ```
-dst = (selectMode != 0) ? src0 : src1
+For each element (i, j):
+    dst[i, j] = mask[i, j] ? src[i, j] : scalar
 ```
 
 **Arguments:**
 
 | Name | Type | Description |
 |------|------|-------------|
-| `src0` | `pto.tile_buf` | First source tile |
-| `src1` | `pto.tile_buf` | Second source tile |
-| `selectMode` | `AnyInteger` | Selection mode (scalar) |
+| `mask` | `pto.tile_buf` | Mask tile (select predicate carrier) |
+| `src` | `pto.tile_buf` | Source tile |
+| `tmp` | `pto.tile_buf` | Temporary scratch tile required by the current DPS form |
+| `scalar` | `ScalarType` | Scalar value selected when the mask bit is false |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
 
+**Assembly Format:**
+
+```
+pto.tsels ins(<mask>, <src>, <tmp>, <scalar> : <mask_type>, <src_type>, <tmp_type>, <scalar_type>)
+          outs(<dst> : <dst_type>)
+```
+
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**:
+  - `src` and `dst` must have the same element type.
+  - The shared element type must be a 16-bit or 32-bit type supported by PTO IR: `i16`, `i32`, `f16`, or `f32`.
+  - `src` and `dst` must use row-major layout (`blayout=row_major`).
+  - `src` and `dst` must have the same valid region: `src valid row == dst valid row` and `src valid column == dst valid column`.
+- **Implementation checks (A5)**:
+  - `src` and `dst` must have the same element type.
+  - The shared element type must be an 8-bit, 16-bit, or 32-bit type supported by PTO IR: `i8`, `i16`, `i32`, `f16`, or `f32`.
+  - `src` and `dst` must use row-major layout (`blayout=row_major`).
+  - `src` and `dst` must have the same valid region: `src valid row == dst valid row` and `src valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -3550,7 +4684,10 @@ dst = (selectMode != 0) ? src0 : src1
 **Basic Example:**
 
 ```mlir
-pto.tsels ins(%a, %b, %mode : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
+pto.tsels ins(%mask, %src, %tmp, %scalar : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
+              v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+              fractal=512, pad=0>,
+              !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
               v_row=16, v_col=16, blayout=row_major, slayout=none_box,
               fractal=512, pad=0>,
               !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16,
@@ -3563,7 +4700,7 @@ pto.tsels ins(%a, %b, %mode : !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=16
 
 ---
 
-### 4.8 Bitwise Operations
+### 4.9 Bitwise Operations
 
 All bitwise operations execute on the **Vector pipeline** (`PIPE_V`) and operate on data in the **VEC (UB)** memory space.
 
@@ -3609,7 +4746,18 @@ pto.tand ins(<src0>, <src1> : <src0_type>, <src1_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**:
+  - `src0`, `src1`, and `dst` must have the same element type.
+  - The shared element type must be an 8-bit or 16-bit signless integer type supported by PTO IR: `i8`, `i16`.
+  - `src0`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+  - `src1` and `dst` must have the same valid region: `src1 valid row == dst valid row` and `src1 valid column == dst valid column`.
+- **Implementation checks (A5)**:
+  - `src0`, `src1`, and `dst` must have the same element type.
+  - The shared element type must be an 8-bit, 16-bit, or 32-bit signless integer type supported by PTO IR: `i8`, `i16`, `i32`.
+  - `src0`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+  - `src1` and `dst` must have the same valid region: `src1 valid row == dst valid row` and `src1 valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -3655,7 +4803,18 @@ For each element (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**:
+  - `src0`, `src1`, and `dst` must have the same element type.
+  - The shared element type must be an 8-bit or 16-bit signless integer type supported by PTO IR: `i8`, `i16`.
+  - `src0`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+  - `src1` and `dst` must have the same valid region: `src1 valid row == dst valid row` and `src1 valid column == dst valid column`.
+- **Implementation checks (A5)**:
+  - `src0`, `src1`, and `dst` must have the same element type.
+  - The shared element type must be an 8-bit, 16-bit, or 32-bit signless integer type supported by PTO IR: `i8`, `i16`, `i32`.
+  - `src0`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+  - `src1` and `dst` must have the same valid region: `src1 valid row == dst valid row` and `src1 valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -3695,13 +4854,26 @@ For each element (i, j):
 |------|------|-------------|
 | `src0` | `pto.tile_buf` | First source tile buffer |
 | `src1` | `pto.tile_buf` | Second source tile buffer |
+| `tmp` | `pto.tile_buf` | New temporary source tile buffer for A2/A3. This only a placehold parameter in A5, see examples|
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**:
+  - `src0`, `src1`, `tmp` and `dst` must have the same element type.
+  - The shared element type must be an 8-bit or 16-bit signless integer type supported by PTO IR: `i8`, `i16`.
+  - `src0`, `src1`, , `tmp` and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+  - `src1` and `dst` must have the same valid region: `src1 valid row == dst valid row` and `src1 valid column == dst valid column`.
+  - `tmp` and `dst` must have the same valid region: `tmp valid row == dst valid row` and `tmp valid column == dst valid column`.
+- **Implementation checks (A5)**:
+  - `src0`, `src1`, and `dst` must have the same element type.
+  - The shared element type must be an 8-bit, 16-bit, or 32-bit signless integer type supported by PTO IR: `i8`, `i16`, `i32`.
+  - `src0`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+  - `src1` and `dst` must have the same valid region: `src1 valid row == dst valid row` and `src1 valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -3711,13 +4883,30 @@ For each element (i, j):
 **Basic Example:**
 
 ```mlir
-pto.txor ins(%a, %b : !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
+// A2/A3
+pto.txor ins(%src0, %src1, %tmp : !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
+             v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+             fractal=512, pad=0>,
+             !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
              v_row=16, v_col=16, blayout=row_major, slayout=none_box,
              fractal=512, pad=0>,
              !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
              v_row=16, v_col=16, blayout=row_major, slayout=none_box,
              fractal=512, pad=0>)
-         outs(%c : !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
+         outs(%dst : !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
+             v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+             fractal=512, pad=0>)
+// A5: Reuse %dst which is not actually used by A5.
+pto.txor ins(%src0, %src1, %dst : !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
+             v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+             fractal=512, pad=0>,
+             !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
+             v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+             fractal=512, pad=0>,
+             !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
+             v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+             fractal=512, pad=0>)
+         outs(%dst : !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
              v_row=16, v_col=16, blayout=row_major, slayout=none_box,
              fractal=512, pad=0>)
 ```
@@ -3747,7 +4936,18 @@ For each element (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**:
+  - `src0`, `src1` must have the same element type.
+  - The shared element type must be one of: `i8`, `i16`, `i32`.
+  - `src0`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+  - `src1` and `dst` must have the same valid region: `src1 valid row == dst valid row` and `src1 valid column == dst valid column`.
+- **Implementation checks (A5)**:
+  - `src0`, `src1` must have the same element type.
+  - The shared element type must be one of: `i8`, `i16`, `i32`.
+  - `src0`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+  - `src1` and `dst` must have the same valid region: `src1 valid row == dst valid row` and `src1 valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -3793,8 +4993,18 @@ For each element (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
-
+- **Implementation checks (A2A3)**:
+  - `src0`, `src1` must have the same element type.
+  - The shared element type must be one of: `i8`, `i16`, `i32`.
+  - `src0`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+  - `src1` and `dst` must have the same valid region: `src1 valid row == dst valid row` and `src1 valid column == dst valid column`.
+- **Implementation checks (A5)**:
+  - `src0`, `src1` must have the same element type.
+  - The shared element type must be one of: `i8`, `i16`, `i32`.
+  - `src0`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+  - `src1` and `dst` must have the same valid region: `src1 valid row == dst valid row` and `src1 valid column == dst valid column`.
 **Hardware Mapping:**
 
 - Executes on the **Vector pipeline** (`PIPE_V`)
@@ -3846,7 +5056,22 @@ pto.tnot ins(<src> : <src_type>) outs(<dst> : <dst_type>)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+## Constraints
+
+- **Implementation checks (A2A3)**
+  - Tile element type must be one of: `i16`.
+  - `src.Dtype == dst.Dtype`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - `src` and `dst` tiles should have the same `validRow/validCol`.
+- **Implementation checks (A5)**
+  - Tile element type must be one of: `i32`, `i16`, `i8`.
+  - `src.Dtype == dst.Dtype`.
+  - Tile must use row-major layout (`blayout=row_major`).
+  - Tile must use `loc=vec`.
+  - Valid bounds: `valid row <= rows` and `valid column <= cols`.
+  - `src` and `dst` tiles should have the same `validRow/validCol`.
 
 **Hardware Mapping:**
 
@@ -3894,14 +5119,24 @@ For each element (i, j):
 | Name | Type | Description |
 |------|------|-------------|
 | `src` | `pto.tile_buf` | Source tile buffer |
-| `scalar` | `AnyType` | Scalar value |
+| `scalar` | `AnySignlessInteger` | Scalar value |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- Setting the source Tile and destination Tile to the same memory is **Unsupported**.
+- **Implementation checks (A2A3)**:
+  - `src` and `dst` must have the same element type.
+  - The shared element type must be an 8-bit or 16-bit signless integer type supported by PTO IR: `i8`, `i16`.
+  - `src0`, and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+- **Implementation checks (A5)**:
+  - `src0` and `dst` must have the same element type.
+  - The shared element type must be an 8-bit, 16-bit, or 32-bit signless integer type supported by PTO IR: `i8`, `i16`, `i32`.
+  - `src0`and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -3944,7 +5179,19 @@ For each element (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+  - Setting the source Tile and destination Tile to the same memory is **Unsupported**.
+- **Implementation checks (A2A3)**:
+  - `src0` and `dst` must have the same element type.
+  - The shared element type must be an 8-bit or 16-bit signless integer type supported by PTO IR: `i8`, `i16`.
+  - `src0` and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+- **Implementation checks (A5)**:
+  - `src0`and `dst` must have the same element type.
+  - The shared element type must be an 8-bit, 16-bit, or 32-bit signless integer type supported by PTO IR: `i8`, `i16`, `i32`.
+  - `src0` and `dst` must use row-major layout (`blayout=row_major`).
+  - `src0` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+  
+**Unsupported**.
 
 **Hardware Mapping:**
 
@@ -3980,15 +5227,34 @@ For each element (i, j):
 | Name | Type | Description |
 |------|------|-------------|
 | `src` | `pto.tile_buf` | Source tile buffer |
-| `scalar` | `AnyInteger` | Scalar value |
+| `scalar` | `AnySignlessInteger` | Scalar value |
+| `tmp` | `pto.tile_buf` | Temporary scratch tile; required by the PTO IR DPS form |
 | `dst` | `pto.tile_buf` | Destination tile buffer |
 
 **Results:** None. Writes into `dst` via DPS pattern.
 
+**Assembly Format:**
+
+```
+pto.txors ins(<src>, <scalar>, <tmp> : <src_type>, <scalar_type>, <tmp_type>)
+          outs(<dst> : <dst_type>)
+```
+
 **Constraints & Verification:**
 
-- The operation has a custom verifier
-
+ - Setting the source Tile and destination Tile to the same memory is **Unsupported**.
+- **Implementation checks (A2A3)**:
+  - `src` and `dst` must have the same element type.
+  - The shared element type must be an 8-bit or 16-bit signless integer type supported by PTO IR: `i8`, `i16`.
+  - `src` and `dst` must use row-major layout (`blayout=row_major`).
+  - `src` and `dst` must have the same valid region: `src valid row == dst valid row` and `src valid column == dst valid column`.
+  - The DPS form takes a `tmp` scratch tile. On A2/A3 it is used for calculation; on A5 codegen may ignore it, but the PTO IR operand is still required.
+- **Implementation checks (A5)**:
+  - `sr0`and `dst` must have the same element type.
+  - The shared element type must be an 8-bit, 16-bit, or 32-bit signless integer type supported by PTO IR: `i8`, `i16`, `i32`.
+  - `src` and `dst` must use row-major layout (`blayout=row_major`).
+  - `src` and `dst` must have the same valid region: `src valid row == dst valid row` and `src valid column == dst valid column`.
+  
 **Hardware Mapping:**
 
 - Executes on the **Vector pipeline** (`PIPE_V`)
@@ -3997,9 +5263,12 @@ For each element (i, j):
 **Basic Example:**
 
 ```mlir
-pto.txors ins(%a, %s : !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
+pto.txors ins(%a, %s, %tmp : !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
               v_row=16, v_col=16, blayout=row_major, slayout=none_box,
-              fractal=512, pad=0>, i32)
+              fractal=512, pad=0>, i32,
+              !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
+              v_row=16, v_col=16, blayout=row_major, slayout=none_box,
+              fractal=512, pad=0>)
          outs(%c : !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
               v_row=16, v_col=16, blayout=row_major, slayout=none_box,
               fractal=512, pad=0>)
@@ -4030,7 +5299,18 @@ For each element (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**:
+  - `src`, `dst` must have the same element type.
+  - The shared element type must be one of: `i16`, `i32`.
+  - src and dst tiles must be `loc=vec`.
+  - `src`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
+  - `src` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+- **Implementation checks (A5)**:
+  - `src`, `dst` must have the same element type.
+  - The shared element type must be one of: `i8`, `i16`, `i32`.
+  - src and dst tiles must be `loc=vec`.
+  - `src`, `dst` must use row-major layout (`blayout=row_major`).
+  - `src` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -4073,7 +5353,18 @@ For each element (i, j):
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**:
+  - `src`, `dst` must have the same element type.
+  - The shared element type must be one of: `i16`, `i32`.
+  - src and dst tiles must be `loc=vec`.
+  - `src`, `src1`, and `dst` must use row-major layout (`blayout=row_major`).
+  - `src` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
+- **Implementation checks (A5)**:
+  - `src`, `dst` must have the same element type.
+  - The shared element type must be one of: `i8`, `i16`, `i32`.
+  - src and dst tiles must be `loc=vec`.
+  - `src`, `dst` must use row-major layout (`blayout=row_major`).
+  - `src` and `dst` must have the same valid region: `src0 valid row == dst valid row` and `src0 valid column == dst valid column`.
 
 **Hardware Mapping:**
 
@@ -4093,7 +5384,7 @@ pto.tshrs ins(%a, %s : !pto.tile_buf<loc=vec, dtype=i32, rows=16, cols=16,
 
 ---
 
-### 4.9 Data Rearrangement Operations
+### 4.10 Data Rearrangement Operations
 
 #### MaskPattern
 
@@ -4101,50 +5392,189 @@ Predefined mask patterns for gather operations.
 
 | Value | Int | Pattern |
 |-------|-----|---------|
-| `P0101` | 0 | Alternating 0-1-0-1 |
-| `P0011` | 1 | 0-0-1-1 |
-| `P0110` | 2 | 0-1-1-0 |
+| `P0101` | 1 | Alternating 0-1-0-1 |
+| `P1010` | 2 | Alternating 1-0-1-0 |
 | `P0001` | 3 | 0-0-0-1 |
-| `P1111` | 4 | All ones |
+| `P0010` | 4 | 0-0-1-0 |
+| `P0100` | 5 | 0-1-0-0 |
+| `P1000` | 6 | 1-0-0-0 |
+| `P1111` | 7 | All ones |
 
 ---
 
-##### `pto.tgather` - Gather/Select Elements
+##### `pto.tconcat` - Concatenate Tiles (Column-wise)
 
-**Summary:** Gathers elements from a source tile using indices or a mask pattern.
+**Summary:** Concatenates two source tiles along the column dimension into a destination tile.
 
 **Semantics:**
 
-```
-If indices are provided:
-    dst[i, j] = src[indices[i, j]]
-Else (mask pattern):
-    dst[i, j] = src[...] according to mask pattern
-```
+Let \(R\) be `dst` valid rows, \(C_0\) be `src0` valid columns, and \(C_1\) be `src1` valid columns. For each row \(i\):
+
+\[
+dst[i, 0:C_0) = src0[i, 0:C_0)
+\]
+\[
+dst[i, C_0:C_0+C_1) = src1[i, 0:C_1)
+\]
 
 **Arguments:**
 
 | Name | Type | Description |
 |------|------|-------------|
-| `src` | `pto.tile_buf` | Source tile |
-| `indices` | `Optional<pto.tile_buf>` | Index tile (index gather) |
-| `maskPattern` | `MaskPatternAttr` (optional) | Mask pattern (mask gather) |
+| `src0` | `pto.tile_buf` | First source tile (first segment) |
+| `src1` | `pto.tile_buf` | Second tile (second segment) |
 | `dst` | `pto.tile_buf` | Destination tile |
 
 **Results:** None. Writes into `dst` via DPS pattern.
 
+**Assembly Format:**
+
+```
+pto.tconcat ins(<src0>, <src1> : <src0_type>, <src1_type>)
+           outs(<dst> : <dst_type>)
+```
+
 **Constraints & Verification:**
 
-- The operation has a custom verifier (exact legality of indices/masks is implementation-defined)
+- **Implementation checks (A2A3)**:
+- `src0`, `src1`, and `dst` must have the same element type, and must be one of : `i8/i16/i32/f16/f32/bf16`
+- TileType of src and dst tiles must be `loc=vec`
+- The total concatenated valid columns must fit in `dst` capacity:
+  - `src0.valid_col + src1.valid_col <= dst.cols` (checked when these values are statically known).
+- `dst valid row = src0/src1 valid row`, 
+- **Implementation checks (A5)**:
+- `src0`, `src1`, and `dst` must have the same element type, and must be one of : `i8/i16/i32/f16/f32/bf16`.
+- All tiles must `blayout=row_major`
+- TileType of src and dst tiles must be `loc=vec`
+- The total concatenated valid columns must fit in `dst` capacity:
+  - `src0.valid_col + src1.valid_col <= dst.cols` (checked when these values are statically known).
+
+**Hardware Mapping:**
+
+- Executes on the **Vector pipeline** (`PIPE_V`)
+- Operates on data in the **VEC (UB)** memory space
+
+**Basic Example:**
+
+```mlir
+pto.tconcat ins(%a, %b : !pto.tile_buf<...>, !pto.tile_buf<...>)
+           outs(%dst : !pto.tile_buf<...>)
+```
+
+---
+
+##### `pto.tgather` - Gather/Select Elements
+
+**Summary:** Gathers elements from a source tile using one of three PTO-ISA-compatible forms:
+
+- index gather: `src + indices + tmp -> dst`
+- compare gather: `src + kValue + tmp -> dst + cdst`
+- mask-pattern gather: `src + maskPattern -> dst`
+
+**Semantics:**
+
+```
+Index form:
+    dst[i, j] = src[indices[i, j]]
+
+Compare form:
+    dst stores gathered indices that satisfy the scalar compare
+    cdst stores the per-row selected-count / compact-count result
+
+Mask form:
+    dst[i, j] = src[...] according to mask pattern
+```
+
+**Arguments / Attributes:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `src` | `pto.tile_buf` | Source tile |
+| `dst` | `pto.tile_buf` | Main destination tile |
+| `cdst` | `Optional<pto.tile_buf>` | Secondary destination tile used only by compare form |
+| `indices` | `Optional<pto.tile_buf>` | Index tile used only by index form |
+| `tmp` | `Optional<pto.tile_buf>` | Temporary tile used by index form and compare form |
+| `kValue` | `Optional<scalar>` | Scalar compare value used only by compare form |
+| `maskPattern` | `Optional<MaskPatternAttr>` | Mask pattern used only by mask form |
+| `cmpMode` | `Optional<CmpModeAttr>` | Compare mode used only by compare form; defaults to `eq` when omitted |
+| `offset` | `Optional<i32>` | Compare-form gather base index offset; defaults to `0` when omitted |
+
+**Results:** None. Writes into DPS destinations.
+
+- Index form writes `dst`
+- Compare form writes both `dst` and `cdst`
+- Mask form writes `dst`
+
+Note: the compare-form C++ API is spelled as `TGATHER(dst, src, k_value, cdst, tmp)`, but in PTO IR the writable operands are grouped under `outs(...)`, so `cdst` appears in `outs(...)` rather than `ins(...)`.
+
+**Assembly Format:**
+
+```mlir
+// index + tmp
+pto.tgather ins(%src, %indices, %tmp : !pto.tile_buf<...>, !pto.tile_buf<...>, !pto.tile_buf<...>)
+           outs(%dst : !pto.tile_buf<...>)
+
+// compare + tmp
+pto.tgather ins(%src, %kValue, %tmp : !pto.tile_buf<...>, <scalar_type>, !pto.tile_buf<...>)
+           outs(%dst, %cdst : !pto.tile_buf<...>, !pto.tile_buf<...>)
+           {cmpMode = #pto.cmp<eq|gt>, offset = <i32>}
+
+// mask pattern
+pto.tgather ins(%src, {maskPattern = #pto.mask_pattern<Pxxxx>} : !pto.tile_buf<...>)
+           outs(%dst : !pto.tile_buf<...>)
+```
+
+**Constraints & Verification:**
+
+- Exactly one of the following forms must be used:
+  - index form: `indices` and `tmp`
+  - compare form: `kValue`, `tmp`, and `cdst`
+  - mask form: `maskPattern`
+- **Index gather: implementation checks (A2/A3)**:
+  - `src` and `dst` element types must match and be one of `i16/i32/f16/f32`.
+  - `indices` element type must be `i32`.
+  - `tmp` element type must match `indices`.
+- **Index gather: implementation checks (A5)**:
+  - `src` and `dst` element types must match and be one of `i8/i16/i32/f16/f32`.
+  - `indices` element type must be `i16` or `i32`.
+- **Compare gather: implementation checks (A2/A3)**:
+  - `dst` element type must be `i32`.
+  - `src` element type must be `f16/f32`, or `i32` when `cmpMode=eq`.
+  - `cmpMode` must be `eq` or `gt`.
+  - `src`, `dst` must all be `loc=vec`.
+- **Compare gather: implementation checks (A5)**:
+  - `dst` element type must be `i32`.
+  - `src` element type must be one of `i16/i32/f16/f32`.
+  - `cmpMode` must be `eq` or `gt`.
+  - `src`, `dst` must all be `loc=vec`.
+- **Mask-pattern gather: implementation checks (A2/A3)**:
+  - Source element size must be `2` or `4` bytes.
+  - `src` and `dst` must both use `loc=vec` and `blayout=row_major`.
+  - `src` and `dst` element sizes must match.
+- **Mask-pattern gather: implementation checks (A5)**:
+  - Source element size must be `1`, `2`, or `4` bytes.
+  - `src` and `dst` must both use `loc=vec` and `blayout=row_major`.
+  - `src`/`dst` element type must be `i8`, `i16`, `i32`, `f16`, `bf16`, `f32`, or fp8-like supported gather types.
+  - `src` and `dst` element sizes must match.
 
 **Hardware Mapping:**
 
 - Executes on the **Vector pipeline** (`PIPE_V`)
 
-**Basic Example:**
+**Basic Examples:**
 
 ```mlir
-pto.tgather ins(%src, %idx : !pto.tile_buf<...>, !pto.tile_buf<...>)
+// index + tmp
+pto.tgather ins(%src, %idx, %tmp : !pto.tile_buf<...>, !pto.tile_buf<...>, !pto.tile_buf<...>)
+           outs(%dst : !pto.tile_buf<...>)
+
+// compare + tmp
+pto.tgather ins(%src, %k, %tmp : !pto.tile_buf<...>, f16, !pto.tile_buf<...>)
+           outs(%dst, %cdst : !pto.tile_buf<...>, !pto.tile_buf<...>)
+           {offset = 7 : i32}
+
+// mask pattern
+pto.tgather ins(%src, {maskPattern = #pto.mask_pattern<P1111>} : !pto.tile_buf<...>)
            outs(%dst : !pto.tile_buf<...>)
 ```
 
@@ -4172,7 +5602,11 @@ dst[i, j] = src[byte_offsets[i, j]]
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**
+  - `dst` must use row-major layout (`blayout=row_major`).
+  - `dst` element size must be `1`, `2`, or `4` bytes.
+- **Implementation checks (A5)**
+  - Destination element size must be `1`, `2`, or `4` bytes.
 
 **Hardware Mapping:**
 
@@ -4209,7 +5643,26 @@ dst[row_index[i], j] = src[i, j]
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**
+  - `dst`, `src`, and `indexes` must all use `loc=vec`.
+  - `dst`/`src` element type must be one of: `i32`, `i16`, `i8`, `f16`, `f32`, `bf16`.
+  - `indexes` element type must be one of: `i16`, `i32`.
+  - No bounds checks are enforced on `indexes` values.
+  - Valid bounds: `dst.valid_shape[i] <= dst.shape[i]`, `src.valid_shape[i] <= src.shape[i]`, and `indexes.valid_shape[i] <= indexes.shape[i]` for each dimension `i`.
+  - `dst` and `src` must have the same element type.
+  - When `dst` element size is 4 bytes, `indexes` element size must also be 4 bytes.
+  - When `dst` element size is 2 bytes, `indexes` element size must also be 2 bytes.
+  - When `dst` element size is 1 byte, `indexes` element size must be 2 bytes.
+- **Implementation checks (A5)**
+  - `dst`, `src`, and `indexes` must all use `loc=vec`.
+  - `dst`/`src` element type must be one of: `i32`, `i16`, `i8`, `f16`, `f32`, `bf16`.
+  - `indexes` element type must be one of: `i16`, `i32`.
+  - No bounds checks are enforced on `indexes` values.
+  - Valid bounds: `dst.valid_shape[i] <= dst.shape[i]`, `src.valid_shape[i] <= src.shape[i]`, and `indexes.valid_shape[i] <= indexes.shape[i]` for each dimension `i`.
+  - `dst` and `src` must have the same element type.
+  - When `dst` element size is 4 bytes, `indexes` element size must also be 4 bytes.
+  - When `dst` element size is 2 bytes, `indexes` element size must also be 2 bytes.
+  - When `dst` element size is 1 byte, `indexes` element size must be 2 bytes.
 
 **Hardware Mapping:**
 
@@ -4246,7 +5699,8 @@ dst[i, j] = mem[idx[i, j]]
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- Index interpretation is target-defined. The CPU simulator treats indices as linear element indices into `src.data()`.
+- No bounds checks are enforced on `indexes` by the CPU simulator.
 
 **Hardware Mapping:**
 
@@ -4283,7 +5737,8 @@ mem[idx[i, j]] = src[i, j]
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- Index interpretation is target-defined. The CPU simulator treats indices as linear element indices into `dst.data()`.
+- No bounds checks are enforced on `indexes` by the CPU simulator.
 
 **Hardware Mapping:**
 
@@ -4319,7 +5774,10 @@ dst = reinterpret(src)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier that requires tile_buf types
+- **Tile location must match**: `src.loc == dst.loc`.
+- **Total byte size must match**: `sizeof(srcElem) * drcNumel == sizeof(dstElem) * dstNumel`.
+- **No boxed/non-boxed conversion**:
+  - cannot reshape between `SLayout::NoneBox` and boxed layouts.
 
 **Hardware Mapping:**
 
@@ -4329,6 +5787,44 @@ dst = reinterpret(src)
 
 ```mlir
 pto.treshape ins(%src : !pto.tile_buf<...>) outs(%dst : !pto.tile_buf<...>)
+```
+
+---
+
+##### `pto.tinsert` - Insert Sub-Tile Window
+
+**Summary:** Inserts a source tile into a destination tile at a given row/col offset.
+
+**Semantics:**
+
+```
+dst[i + indexRow, j + indexCol] = src[i, j]
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `src` | `pto.tile_buf` | Source tile |
+| `indexRow` | `Index` | Destination row offset |
+| `indexCol` | `Index` | Destination column offset |
+| `dst` | `pto.tile_buf` | Destination tile |
+
+**Results:** None. Writes into `dst` via DPS pattern.
+
+**Constraints & Verification:**
+
+- The operation has a custom verifier
+
+**Hardware Mapping:**
+
+- Lowers to **`TINSERT(dst, src, indexRow, indexCol)`**
+- Uses target data-movement pipeline (MTE1 by default; A5 UB->L1 path uses MTE3)
+
+**Basic Example:**
+
+```mlir
+pto.tinsert ins(%src, %row, %col : !pto.tile_buf<...>, index, index) outs(%dst : !pto.tile_buf<...>)
 ```
 
 ---
@@ -4356,7 +5852,17 @@ dst[i, j] = src[i + indexRow, j + indexCol]
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2A3)**
+  - `dst` element type must match `src` element type and must be one of: `i8`, `f16`, `bf16`, `f32`.
+  - Source layout/fractal must satisfy one of the target-supported combinations: `slayout=col_major` with `blayout=row_major`, or `slayout=row_major`.
+  - Runtime bounds checks:
+    - `indexRow + dst.rows <= src.rows`
+    - `indexCol + dst.cols <= src.cols`
+  - `dst` must use `loc=left` or `loc=right` with a target-supported fractal configuration.
+- **Implementation checks (A5)**
+  - `dst` element type must match `src` element type and must be one of the target-supported fp8/fp16/bf16/f32 families listed here.
+  - Source layout/fractal must satisfy the target-supported combinations for `left`/`right`/scaling destinations; in PTO IR terms this is expressed through the `blayout`/`slayout`/`fractal` tuple.
+  - Destination supports `Mat -> Left/Right/Scale` and also supports `Vec -> Mat` for specific tile locations.
 
 **Hardware Mapping:**
 
@@ -4392,7 +5898,11 @@ For padded elements: dst = PadVal(dst)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- `dst.pad` must not be `null`.
+- `src` and `dst` element sizes must match, and the element size must be `1`, `2`, or `4` bytes.
+- `dst.rows/cols` must match `src.rows/cols`.
+- `dst.rows >= src.rows` and `dst.cols >= src.cols`.
+- For `mat` tiles, the current implementation only supports `blayout=col_major`, `slayout=row_major`, and `pad=zero`.
 
 **Hardware Mapping:**
 
@@ -4406,33 +5916,30 @@ pto.tfillpad ins(%src : !pto.tile_buf<...>) outs(%dst : !pto.tile_buf<...>)
 
 ---
 
-### 4.10 Sorting Operations
+##### `pto.tfillpad_expand` - Fill Padding Region With Expand
 
-##### `pto.tsort32` - Sort Fixed 32-Element Blocks
-
-**Summary:** Sorts fixed-size 32-element blocks and produces an index mapping.
+**Summary:** Copies `src` into `dst` and fills padded elements using `dst`'s PadVal, allowing `dst` to be larger than `src`.
 
 **Semantics:**
 
 ```
-dst = sort(src)
-idx = permutation indices for the sort
+For valid elements: dst = src
+For padded elements: dst = PadVal(dst)
+Constraint: dst.rows >= src.rows and dst.cols >= src.cols
 ```
 
 **Arguments:**
 
 | Name | Type | Description |
 |------|------|-------------|
-| `src` | `pto.tile_buf` | Input tile |
-| `dst` | `pto.tile_buf` | Sorted output |
-| `idx` | `pto.tile_buf` | Index mapping output |
+| `src` | `pto.tile_buf` | Source tile |
+| `dst` | `pto.tile_buf` | Destination tile (with pad config, may be larger) |
 
-**Results:** None. Writes into `dst`/`idx` via DPS pattern.
+**Results:** None. Writes into `dst` via DPS pattern.
 
 **Constraints & Verification:**
 
 - The operation has a custom verifier
-- Sorting granularity and layout constraints are target-defined
 
 **Hardware Mapping:**
 
@@ -4441,8 +5948,63 @@ idx = permutation indices for the sort
 **Basic Example:**
 
 ```mlir
-pto.tsort32 ins(%src : !pto.tile_buf<...>)
-           outs(%dst, %idx : !pto.tile_buf<...>, !pto.tile_buf<...>)
+pto.tfillpad_expand ins(%src : !pto.tile_buf<...>) outs(%dst : !pto.tile_buf<...>)
+```
+
+---
+
+### 4.11 Sorting Operations
+
+##### `pto.tsort32` - Sort Fixed 32-Element Blocks
+
+**Summary:** Sorts fixed-size 32-element blocks using an explicit input index tile.
+
+**Semantics:**
+
+```
+dst = sort(src, idx)
+idx = permutation indices for the sort
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `src` | `pto.tile_buf` | Input value tile |
+| `idx` | `pto.tile_buf` | Input index tile permuted together with `src` |
+| `tmp` | `Optional<pto.tile_buf>` | Optional scratch tile for the tmp-taking DPS overload |
+| `dst` | `pto.tile_buf` | Output tile storing sorted value-index pairs |
+
+**Results:** None. Writes into `dst` via DPS pattern.
+
+**Assembly Format:**
+
+```
+pto.tsort32 ins(<src>, <idx>[, <tmp>] : <src_type>, <idx_type>[, <tmp_type>])
+           outs(<dst> : <dst_type>)
+```
+
+**Constraints & Verification:**
+
+- **Implementation checks (A2/A3/A5)**
+  - `dst` element type must be `f16` or `f32`.
+  - `src` element type must match `dst` element type.
+  - `idx` element type must be `u32`.
+  - `src`, `dst`, and `idx` must all use `loc=vec` and `blayout=row_major`.
+
+**Hardware Mapping:**
+
+- Executes on the **Vector pipeline** (`PIPE_V`)
+
+**Basic Example:**
+
+```mlir
+pto.tsort32 ins(%src, %idx : !pto.tile_buf<...>, !pto.tile_buf<...>)
+           outs(%dst : !pto.tile_buf<...>)
+
+# Optional scratch form:
+pto.tsort32 ins(%src, %idx, %tmp : !pto.tile_buf<...>, !pto.tile_buf<...>, !pto.tile_buf<...>)
+           outs(%dst : !pto.tile_buf<...>)
 ```
 
 ---
@@ -4461,15 +6023,34 @@ dst = merge_sort(src, blockLen)
 
 | Name | Type | Description |
 |------|------|-------------|
-| `src` | `pto.tile_buf` | Input tile |
-| `dst` | `pto.tile_buf` | Output tile |
-| `blockLen` | `I32Attr` | Block length for merge |
+| `src` / `src0..src3` | PTO shaped-like type | Input tile(s) |
+| `blockLen` | `AnyInteger` operand | Block length for format1 |
+| `dst` | PTO shaped-like type | Output tile |
+| `tmp` | PTO shaped-like type | Temporary output tile for format2 |
+| `excuted` | `vector<4xi16>` | Output vector written by format2 |
 
 **Results:** None. Writes into `dst` via DPS pattern.
 
+**Assembly Format:**
+
+```
+  - `pto.tmrgsort` has two accepted forms:
+    - format1: `ins(src, blockLen : src_type, blockLen_type) outs(dst : dst_type)`
+    - format2: `ins(src0, src1, src2, src3 {exhausted = <bool>} : src0_type, src1_type, src2_type, src3_type) outs(dst, tmp, excuted : dst_type, tmp_type, vector<4xi16>)`
+```
+
+
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **A2/A3 and Implementation checks (A5)**
+  - Element type must be `f16` or `f32` and must match across `dst/tmp/src*` tiles.
+  - All tiles must use `loc=vec`, `blayout=row_major`, and `rows == 1` (the list is stored in a single row).
+- **Single-list variant (`TMRGSORT(dst, src, blockLen)`)**:
+  - `blockLen` must be a multiple of 64 (as checked by the implementation).
+  - `src valid column` must be an integer multiple of `blockLen * 4`.
+  - `repeatTimes = src valid column / (blockLen * 4)` must be in `[1, 255]`.
+- **Multi-list variants**:
+  - `tmp` is required and `executedNumList` is written by the implementation; supported list counts and exact semantics are target-defined.
 
 **Hardware Mapping:**
 
@@ -4478,12 +6059,21 @@ dst = merge_sort(src, blockLen)
 **Basic Example:**
 
 ```mlir
-pto.tmrgsort ins(%src : !pto.tile_buf<...>) outs(%dst : !pto.tile_buf<...>) blockLen = 32
+// format1
+pto.tmrgsort ins(%src, %blockLen : !pto.tile_buf<...>, i32)
+             outs(%dst : !pto.tile_buf<...>)
+
+// format2
+pto.tmrgsort ins(%src0, %src1, %src2, %src3 {exhausted = false} :
+                 !pto.tile_buf<...>, !pto.tile_buf<...>,
+                 !pto.tile_buf<...>, !pto.tile_buf<...>)
+             outs(%dst, %tmp, %excuted :
+                 !pto.tile_buf<...>, !pto.tile_buf<...>, vector<4xi16>)
 ```
 
 ---
 
-### 4.11 Type Conversion
+### 4.12 Type Conversion
 
 #### RoundMode
 
@@ -4493,7 +6083,7 @@ Rounding modes for type conversion (`pto.tcvt`) operations.
 |-------|-----|-------------|
 | `NONE` | 0 | No rounding |
 | `RINT` | 1 | Round to nearest integer |
-| `ROUND` | 2 | Round half away from zero |
+| `ROUND` | 2 | Round f16 away from zero |
 | `FLOOR` | 3 | Round toward negative infinity |
 | `CEIL` | 4 | Round toward positive infinity |
 | `TRUNC` | 5 | Truncate toward zero |
@@ -4526,7 +6116,9 @@ dst[i, j] = cast(src[i, j], rmode)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- `dst` and `src` must be compatible in shape/valid region as required by the implementation.
+- **A2/A3 and A5 notes:**
+  - The current implementation does not add extra compile-time or runtime checks for the type pair; unsupported conversions are target-defined.
 
 **Hardware Mapping:**
 
@@ -4541,7 +6133,7 @@ pto.tcvt ins(%src {rmode = #pto<round_mode FLOOR>} : !pto.tile_buf<loc=vec, dtyp
 
 ---
 
-### 4.12 Integer Sequence Generation Operations
+### 4.13 Integer Sequence Generation Operations
 
 ##### `pto.tci` - Contiguous Integer Sequence
 
@@ -4557,7 +6149,7 @@ dst[i, j] = S + linear_index(i, j)   // or descending if requested
 
 | Name | Type | Description |
 |------|------|-------------|
-| `S` | `AnyInteger` | Starting value |
+| `S` | `Integer` | Starting value |
 | `dst` | `pto.tile_buf` | Destination tile |
 | `descending` | `BoolAttr` (default: false) | Generate descending sequence |
 
@@ -4565,7 +6157,10 @@ dst[i, j] = S + linear_index(i, j)   // or descending if requested
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- **Implementation checks (A2/A3/A5)**
+  - Tile element type must be exactly the same type as the `S`.
+  - `dst/scalar` element types must be identical, and must be one of: `i32`, `i16`.
+  - `dst.cols != 1`.
 
 **Hardware Mapping:**
 
@@ -4579,11 +6174,11 @@ pto.tci ins(%start : i32) outs(%dst : !pto.tile_buf<...>)
 
 ---
 
-### 4.13 Scalar Element Access
+### 4.14 Scalar Element Access
 
 ##### `pto.tgetval` - Read Single Element
 
-**Summary:** Reads a single element from a tile or memref at a linear offset.
+**Summary:** Reads a single element from a tile at a linear offset.
 
 **Semantics:**
 
@@ -4595,14 +6190,17 @@ result = src[offset]
 
 | Name | Type | Description |
 |------|------|-------------|
-| `src` | `pto.tile_buf / AnyMemRef` | Source tile/memref |
+| `src` | `pto.tile_buf` | Source tile |
 | `offset` | `Index` | Linear element offset |
 
-**Results:** Scalar value (`AnyType`)
+**Results:** Scalar value (`ScalarType`)
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- `src` must be a `!pto.tile_buf` or a `memref`.
+- `src` must use `loc=vec`.
+- If `src` uses `loc=mat`, the current verifier rejects it explicitly because scalar reads from mat tiles are not supported.
+- Result type must exactly match the element type of `src`.
 
 **Hardware Mapping:**
 
@@ -4618,7 +6216,7 @@ result = src[offset]
 
 ##### `pto.tsetval` - Write Single Element
 
-**Summary:** Writes a scalar value into a tile or memref at a linear offset.
+**Summary:** Writes a scalar value into a tile at a linear offset.
 
 **Semantics:**
 
@@ -4630,15 +6228,16 @@ dst[offset] = val
 
 | Name | Type | Description |
 |------|------|-------------|
-| `dst` | `pto.tile_buf / AnyMemRef` | Destination tile/memref |
+| `dst` | `pto.tile_buf` | Destination tile |
 | `offset` | `Index` | Linear element offset |
-| `val` | `AnyType` | Scalar value to write |
+| `val` | `ScalarType` (signless integer / float) | Scalar value to write |
 
 **Results:** None. Writes into `dst` via DPS pattern.
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+If `dst` is a shaped type, `val` must have exactly the same type as `dst`'s element type.
+- The current verifier does not add extra checks on `offset`.
 
 **Hardware Mapping:**
 
@@ -4652,9 +6251,9 @@ pto.tsetval ins(%off, %val : index, f16) outs(%dst : !pto.tile_buf<loc=vec, dtyp
 
 ---
 
-### 4.14 MX Quantized Operations
+### 4.15 MX Quantized Operations
 
-##### `pto.tmov_fp` - Move/Convert with Scaling Tile
+##### `pto.tmov.fp` - Move/Convert with Scaling Tile
 
 **Summary:** Moves/converts from an accumulator tile using a scaling (`fp`) tile for quantization.
 
@@ -4676,7 +6275,18 @@ dst[i, j] = Convert(src[i, j]; fp)   // target-defined quantization/dequantizati
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier (fp tile legality is target-defined)
+- **Implementation checks (A2A3)**
+  - Src data type only support `f32` or `i32`.
+  - `fp` must use `loc=scaling`.
+  - Source TileType only support `loc=acc`.
+  - Destination TileType only support `loc=mat`.
+  - Destination SFractalSize only support fractalABSize(512).
+  - Src layout format should be (Blayout: ColMajor, Slayout: RowMajor).
+  - Dst layout format should be (Blayout: ColMajor, Slayout: RowMajor).
+- **Implementation checks (A5)**
+  - Src data type only support `f32` or `i32`.
+  - `fp` must use `loc=scaling`.
+  - Src layout format should be (Blayout: ColMajor, Slayout: RowMajor).
 
 **Hardware Mapping:**
 
@@ -4685,8 +6295,57 @@ dst[i, j] = Convert(src[i, j]; fp)   // target-defined quantization/dequantizati
 **Basic Example:**
 
 ```mlir
-pto.tmov_fp ins(%acc, %fp : !pto.tile_buf<...>, !pto.tile_buf<...>)
+pto.tmov.fp ins(%acc, %fp : !pto.tile_buf<...>, !pto.tile_buf<...>)
            outs(%dst : !pto.tile_buf<...>)
+```
+
+---
+
+##### `pto.tquant` - Quantize Tile with Scaling Tile
+
+**Summary:** Quantizes `f32` source tile elements into a lower-precision integer format using a scaling (`fp`) tile. The quantization mode is controlled by the `quant_type` attribute.
+
+**Semantics:**
+
+```
+dst[i, j] = Quantize(src[i, j]; fp, quant_type)
+```
+
+- `INT8_SYM`: symmetric quantization; `dst` element type must be `i8`.
+- `INT8_ASYM`: asymmetric quantization; `dst` element type must be `ui8`.
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `src` | `pto.tile_buf` | Source tile (`f32`) |
+| `fp` | `pto.tile_buf` | Scaling parameter tile |
+| `dst` | `pto.tile_buf` | Destination tile (`i8` for SYM, `ui8` for ASYM) |
+
+**Attributes:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `quant_type` | `#pto.quant_type` | `INT8_SYM` or `INT8_ASYM` |
+
+**Results:** None. Writes into `dst` via DPS pattern.
+
+**Constraints & Verification:**
+
+- `src` element type must be `f32`.
+- `dst` element type must be `i8` (`INT8_SYM`) or `ui8` (`INT8_ASYM`).
+- A2/A3: `src` and `dst` must use row-major layout.
+
+**Hardware Mapping:**
+
+- Executes on the **Vector pipeline** (`PIPE_V`)
+
+**Basic Example:**
+
+```mlir
+pto.tquant ins(%src, %fp : !pto.tile_buf<...>, !pto.tile_buf<...>)
+           outs(%dst : !pto.tile_buf<...>)
+           {quant_type = #pto<quant_type INT8_SYM>}
 ```
 
 ---
@@ -4707,13 +6366,21 @@ dst[...] = Convert(src[i, j]; fp)
 |------|------|-------------|
 | `src` | `pto.tile_buf` | Source accumulator tile |
 | `fp` | `pto.tile_buf` | Scaling tile |
-| `dst` | `AnyMemRef` | Destination memory |
+| `dst` | `PartitionTensorViewType` | Destination memory |
 
 **Results:** None. Writes into `dst` via DPS pattern.
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier (quantized accumulator store legality is target-defined)
+- **Implementation checks (A2A3)**
+  - Source TileType only suport `loc==acc`
+  - Source dtype must be `i32` or `f32`.
+  - Shape constraints: `1 <= cols <= 4095`;
+  - Runtime: `1 <= src valid column <= 4095`.
+  - `fp` is used to configure scaling/FPC state; no separate PTO-visible static constraint is enforced on its shape.
+- **Implementation checks (A5)**
+  - Source TileType only suport `loc==acc`
+  - `fp` is used to configure scaling/FPC state; no separate PTO-visible static constraint is enforced on its shape.
 
 **Hardware Mapping:**
 
@@ -4728,7 +6395,7 @@ pto.tstore_fp ins(%acc, %fp : !pto.tile_buf<...>, !pto.tile_buf<...>)
 
 ---
 
-### 4.15 Synchronization Operations
+### 4.16 Synchronization Operations
 
 ##### `pto.barrier`
 
@@ -4760,6 +6427,41 @@ barrier(pipe)
 
 ```mlir
 pto.barrier #pto.pipe<PIPE_V>
+```
+
+---
+
+##### `pto.barrier_sync`
+
+**Summary:** High-level barrier that specifies a `SyncOpType` instead of a concrete PIPE. The lowering pass maps the op type to the corresponding hardware pipe and emits `pto.barrier`.
+
+**Semantics:**
+
+```
+barrier_sync(op_type)
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `op_type` | `SyncOpTypeAttr` | High-level sync endpoint (e.g. `TLOAD`, `TSTORE_ACC`, `TMATMUL`, `TVEC`) |
+
+**Results:** None.
+
+**Constraints & Verification:**
+
+- No custom verifier beyond type consistency
+
+**Hardware Mapping:**
+
+- Pipeline barrier for the specified operation
+
+**Basic Example:**
+
+```mlir
+pto.barrier_sync [<TMATMUL>]
+pto.barrier_sync [<TVEC>]
 ```
 
 ---
@@ -4908,7 +6610,75 @@ pto.sync.wait #pto.pipe<PIPE_V>, 0
 
 ---
 
-### 4.16 CV-Related Operations
+### 4.17 CV-Related Operations
+
+##### `#pto.kernel_kind<cube>` - Cube Kernel Function Attribute
+
+**Summary:** Marks a `func.func` as a Cube-side kernel function.
+
+**Semantics:**
+
+```mlir
+func.func @cube_kernel(...) attributes {pto.kernel_kind = #pto.kernel_kind<cube>}
+```
+
+The attribute declares that the function is executed in Cube kernel context.
+PTOAS uses this attribute to validate Cube-only frontend operations and to
+recognize the function as a Cube participant in Cube/Vector communication.
+
+**Attachment Site:** `func.func` attribute.
+
+**Constraints & Verification:**
+
+- Applies to kernel functions only
+- Must not conflict with Vector-only frontend operations
+
+**Basic Example:**
+
+```mlir
+func.func @cube_kernel()
+    attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  // Cube-only operation
+  pto.tmatmul ins(...) outs(...)
+  return
+}
+```
+
+---
+
+##### `#pto.kernel_kind<vector>` - Vector Kernel Function Attribute
+
+**Summary:** Marks a `func.func` as a Vector-side kernel function.
+
+**Semantics:**
+
+```mlir
+func.func @vector_kernel(...) attributes {pto.kernel_kind = #pto.kernel_kind<vector>}
+```
+
+The attribute declares that the function is executed in Vector kernel context.
+PTOAS uses this attribute to validate Vector-only frontend operations and to
+recognize the function as a Vector participant in Cube/Vector communication.
+
+**Attachment Site:** `func.func` attribute.
+
+**Constraints & Verification:**
+
+- Applies to kernel functions only
+- Must not conflict with Cube-only frontend operations
+
+**Basic Example:**
+
+```mlir
+func.func @vector_kernel()
+    attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+  // Vector-only operation
+  pto.tadd ins(...) outs(...)
+  return
+}
+```
+
+---
 
 ##### `pto.section.cube` - Core-Specific Section (Cube)
 
@@ -4976,7 +6746,299 @@ pto.section.vector {
 
 ---
 
-### 4.17 Runtime Intrinsics
+### 4.18 Frontend Pipe Communication Operations
+
+PTOAS exposes a frontend-facing pipe communication interface for Cube/Vector
+FIFO-style tile exchange. These operations are intended for frontend/framework
+generated IR. The detailed design document is:
+
+- `docs/designs/ptoas-tpush-tpop-design.md`
+
+#### Common Notes
+
+- `dir_mask` uses the current directional encoding:
+  - `1`: C2V
+  - `2`: V2C
+  - `3`: both directions at frontend level
+- `slot_size` is expressed in bytes and uses the pre-split logical tile size.
+- `split` is a compile-time attribute, not a runtime SSA operand.
+- `split = 0/1/2` corresponds to `TILE_NO_SPLIT`, `TILE_UP_DOWN`, and
+  `TILE_LEFT_RIGHT`.
+- `pto.tpop_from_aic` and `pto.tpop_from_aiv` are result-valued frontend ops.
+- A single function currently models at most one logical C2V pipe and one
+  logical V2C pipe.
+
+##### `pto.reserve_buffer` - Reserve Local Consumer FIFO Buffer
+
+**Summary:** Declares a local reserved FIFO buffer region for the consumer side
+of one frontend logical pipe. The valid way to write this op depends on
+whether the active PTOAS compilation flow enables local address planning.
+
+**Syntax:**
+
+```mlir
+%buf = pto.reserve_buffer {
+  name = "c2v_fifo",
+  size = 8192,
+  location = #pto.address_space<vec>,
+  auto = true
+} -> i32
+```
+
+When the address is already fixed in the input IR:
+
+```mlir
+%buf = pto.reserve_buffer {
+  name = "c2v_fifo",
+  size = 8192,
+  location = #pto.address_space<vec>,
+  auto = false,
+  base = 4096
+} -> i32
+```
+
+**Arguments:**
+
+- `name`: string attribute identifying the logical reserved buffer
+- `size`: reserved buffer size in bytes
+- `location`: local address-space attribute, typically `vec` or `mat`
+- `auto`: boolean allocation-mode flag in textual IR
+- `base`: optional explicit local base address
+
+**Results:** `i32` local base address value.
+
+**Constraints & Verification:**
+
+- At most one `pto.reserve_buffer` is expected in one function
+- `location` must be a supported local address space
+- Op-level verification requires:
+  - `auto = false` must provide `base`
+  - `auto = true` must not provide `base`
+- Pipeline compatibility requires:
+  - if the active compilation flow enables local address planning: write
+    `auto = true` and omit `base`; `PlanMemory` assigns the address and
+    `pto-resolve-reserved-buffers` materializes it
+  - if the active compilation flow skips local address planning: write
+    `auto = false` with explicit `base`; `pto-resolve-reserved-buffers` only
+    propagates the pre-resolved address
+
+##### `pto.import_reserved_buffer` - Import Peer Reserved FIFO Buffer
+
+**Summary:** Imports the resolved local FIFO base address from the peer
+function's reserved buffer declaration.
+
+**Syntax:**
+
+```mlir
+%buf = pto.import_reserved_buffer {
+  name = "c2v_fifo",
+  peer_func = @vector_kernel
+} -> i32
+```
+
+**Arguments:**
+
+- `name`: reserved-buffer name in the peer function
+- `peer_func`: peer `func.func` symbol
+
+**Results:** `i32` imported local base address value.
+
+**Constraints & Verification:**
+
+- At most one `pto.import_reserved_buffer` is expected in one function
+- `peer_func` must contain a matching `pto.reserve_buffer`
+- The imported address is resolved by `pto-resolve-reserved-buffers`
+  - from the peer `reserve_buffer.base` filled by `PlanMemory` when the active
+    compilation flow enables local address planning
+  - from the peer's explicit `base` when the active compilation flow skips
+    local address planning
+
+##### `pto.aic_initialize_pipe` - Frontend Cube Pipe Initialization
+
+**Summary:** Frontend pipe initialization op used in Cube kernels.
+
+**Syntax:**
+
+```mlir
+// A2/A3 (with GM slot buffer):
+pto.aic_initialize_pipe {dir_mask = 1, slot_size = 1024}
+  (gm_slot_buffer = %gm_buf : !pto.ptr<f32>,
+   c2v_consumer_buf = %c2v_import : i32,
+   v2c_consumer_buf = %c0_i32 : i32)
+
+// A5 (without GM slot buffer):
+pto.aic_initialize_pipe {dir_mask = 1, slot_size = 1024}
+  (c2v_consumer_buf = %c2v_import : i32,
+   v2c_consumer_buf = %c0_i32 : i32)
+```
+
+**Arguments:**
+
+- `dir_mask`: communication direction encoding
+- `slot_size`: logical slot size in bytes
+- `gm_slot_buffer`: optional GM pointer (`!pto.ptr<T>`), required on A2/A3, omitted on A5
+- `c2v_consumer_buf`: C2V consumer local base address
+- `v2c_consumer_buf`: V2C consumer local base address
+
+**Results:** None.
+
+**Constraints & Verification:**
+
+- Must appear in Cube kernels
+- At most one `pto.aic_initialize_pipe` is expected in one Cube function
+
+##### `pto.aiv_initialize_pipe` - Frontend Vector Pipe Initialization
+
+**Summary:** Frontend pipe initialization op used in Vector kernels.
+
+**Syntax:**
+
+```mlir
+// A2/A3 (with GM slot buffer):
+pto.aiv_initialize_pipe {dir_mask = 1, slot_size = 1024}
+  (gm_slot_buffer = %gm_buf : !pto.ptr<f32>,
+   c2v_consumer_buf = %c2v_local : i32,
+   v2c_consumer_buf = %c0_i32 : i32)
+
+// A5 (without GM slot buffer):
+pto.aiv_initialize_pipe {dir_mask = 1, slot_size = 1024}
+  (c2v_consumer_buf = %c2v_local : i32,
+   v2c_consumer_buf = %c0_i32 : i32)
+```
+
+**Arguments:** Same operand and attribute structure as
+`pto.aic_initialize_pipe`.
+
+**Results:** None.
+
+**Constraints & Verification:**
+
+- Must appear in Vector kernels
+- At most one `pto.aiv_initialize_pipe` is expected in one Vector function
+
+##### `pto.tpush_to_aiv` - Frontend C2V Producer Push
+
+**Summary:** Pushes one tile from a Cube kernel to the C2V logical pipe.
+
+**Syntax:**
+
+```mlir
+pto.tpush_to_aiv(%tile : !pto.tile_buf<...>) {split = 1}
+```
+
+**Arguments:**
+
+- one tile operand
+- compile-time `split` attribute
+
+**Results:** None.
+
+**Constraints & Verification:**
+
+- Must appear in Cube kernels
+- Represents the producer side of a C2V transfer
+
+##### `pto.tpush_to_aic` - Frontend V2C Producer Push
+
+**Summary:** Pushes one tile from a Vector kernel to the V2C logical pipe.
+
+**Syntax:**
+
+```mlir
+pto.tpush_to_aic(%tile : !pto.tile_buf<...>) {split = 1}
+```
+
+**Arguments:**
+
+- one tile operand
+- compile-time `split` attribute
+
+**Results:** None.
+
+**Constraints & Verification:**
+
+- Must appear in Vector kernels
+- Represents the producer side of a V2C transfer
+
+##### `pto.tpop_from_aic` - Frontend C2V Consumer Pop
+
+**Summary:** Pops one tile from a C2V logical pipe in a Vector kernel.
+
+**Syntax:**
+
+```mlir
+%tile = pto.tpop_from_aic {split = 1} -> !pto.tile_buf<...>
+```
+
+**Arguments:** compile-time `split` attribute.
+
+**Results:** one `!pto.tile_buf<...>` result tile.
+
+**Constraints & Verification:**
+
+- Must appear in Vector kernels
+- Represents the consumer side of a C2V transfer
+
+##### `pto.tpop_from_aiv` - Frontend V2C Consumer Pop
+
+**Summary:** Pops one tile from a V2C logical pipe in a Cube kernel.
+
+**Syntax:**
+
+```mlir
+%tile = pto.tpop_from_aiv {split = 1} -> !pto.tile_buf<...>
+```
+
+**Arguments:** compile-time `split` attribute.
+
+**Results:** one `!pto.tile_buf<...>` result tile.
+
+**Constraints & Verification:**
+
+- Must appear in Cube kernels
+- Represents the consumer side of a V2C transfer
+
+##### `pto.tfree_from_aic` - Frontend C2V Consumer Free
+
+**Summary:** Releases the current C2V consumer slot in a Vector kernel.
+
+**Syntax:**
+
+```mlir
+pto.tfree_from_aic {split = 1}
+```
+
+**Arguments:** compile-time `split` attribute.
+
+**Results:** None.
+
+**Constraints & Verification:**
+
+- Must appear in Vector kernels
+- Represents the consumer free side of a C2V transfer
+
+##### `pto.tfree_from_aiv` - Frontend V2C Consumer Free
+
+**Summary:** Releases the current V2C consumer slot in a Cube kernel.
+
+**Syntax:**
+
+```mlir
+pto.tfree_from_aiv {split = 1}
+```
+
+**Arguments:** compile-time `split` attribute.
+
+**Results:** None.
+
+**Constraints & Verification:**
+
+- Must appear in Cube kernels
+- Represents the consumer free side of a V2C transfer
+
+---
+
+### 4.19 Runtime Intrinsics
 
 ##### `pto.get_block_idx`
 
@@ -5096,9 +7158,7 @@ result = subblock_num()
 %num = pto.get_subblock_num
 ```
 
----
-
-### 4.18 Debug Operations
+### 4.20 Debug Operations
 
 ##### `pto.tprint` - Print Tile
 
@@ -5120,7 +7180,31 @@ print(src)
 
 **Constraints & Verification:**
 
-- No custom verifier beyond type consistency
+- **Supported element type**:
+  - Floating-point: `f32`, `f16`
+  - Signless integers (by bitwidth): `i8`, `i16`, `i32`
+- **For Tiles**: only `loc=vec` tiles are printable.
+- **For GlobalTensor**: Layout must be one of `Layout::ND`, `Layout::DN`, or `Layout::NZ`.
+
+## Behavior
+- **Mandatory Compilation Flag**:
+
+  On A2/A3/A5 devices, `TPRINT` uses `cce::printf` to emit output via the device-to-host debug channel. **You must enable the CCE option `-D_DEBUG --cce-enable-print`**.
+
+- **Buffer Limitation:**
+
+  The internal print buffer of `cce::printf` is limited in size. If the output exceeds this buffer, a warning message such as `"Warning: out of bound! try best to print"` may appear, and **only partial data will be printed**.
+
+- **Synchronization**:
+
+  Automatically inserts a `pipe_barrier(PIPE_ALL)` before printing to ensure all prior operations complete and data is consistent.
+
+- **Formatting**:
+
+  - Floating-point values: printed as `%6.2f`
+  - Integer values: printed as `%6d`
+  - For `GlobalTensor`, due to data size and buffer limitations, only elements within its logical shape (defined by `Shape`) are printed.
+  - For `tile_buf`, elements outside `valid_shape` are still printed and are marked with a `|` separator when partial validity is specified.
 
 **Hardware Mapping:**
 
@@ -5149,14 +7233,14 @@ printf(format, scalar);
 | Name | Type | Description |
 |------|------|-------------|
 | `format` | `StrAttr` | Compile-time format string (e.g. `"%+08.3f"`); must be a literal attribute |
-| `scalar` | `index` / integer / float | Numeric value to print |
+| `ScalarType` (signless integer / float) | Numeric value to print |
 
 **Results:** None.
 
 **Constraints & Verification:**
 
 - `format` is a string attribute; it is not a pointer operand.
-- `scalar` must be a numeric type (index / signless integer / float).
+- `scalar` must be a numeric type (index / signless integer / f32).
 - The op is side-effecting (marked with `MemWrite`) to prevent CSE from removing it.
 
 **Hardware Mapping:**
@@ -5166,7 +7250,7 @@ printf(format, scalar);
 **Basic Example:**
 
 ```mlir
-// Print a single float with fixed width/precision.
+// Print a single f32 with fixed width/precision.
 pto.print ins("%+08.3f", %v : f32)
 ```
 
@@ -5221,10 +7305,10 @@ pto.trap
 | Type Conversion | 1 | V |
 | Integer Sequence Generation | 1 | V |
 | Scalar Element Access | 2 | V |
-| MX Quantized | 2 | M/V |
+| MX Quantized | 3 | M/V |
 | Synchronization | 5 | - |
 | CV-Related | 2 | - |
 | Runtime Intrinsics | 4 | - (Pure) |
 | Debug | 3 | - |
 
-**Total: 106 operations**
+**Total: 107 operations**

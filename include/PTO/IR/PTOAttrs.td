@@ -404,6 +404,46 @@ def PTO_PadValueAttr : PTO_Attr<"PadValue", "pad_value"> {
   let assemblyFormat = "`<` params `>`";
 }
 
+//===----------------------------------------------------------------------===//
+// PTO per-op low-level lowering choice
+//===----------------------------------------------------------------------===//
+
+def PTO_PTOUpdateMode_PostUpdate
+    : I32EnumAttrCase<"PostUpdate", 0, "post_update">;
+def PTO_PTOUpdateMode_NoPostUpdate
+    : I32EnumAttrCase<"NoPostUpdate", 1, "no_post_update">;
+
+def PTO_PTOUpdateModeEnum : PTO_I32Enum<
+  "PTOUpdateMode", "PTO low-level lowering update mode", [
+    PTO_PTOUpdateMode_PostUpdate,
+    PTO_PTOUpdateMode_NoPostUpdate
+  ]>;
+
+def PTO_PTOLoopShape_OneD : I32EnumAttrCase<"OneD", 0, "one_d">;
+def PTO_PTOLoopShape_TwoD : I32EnumAttrCase<"TwoD", 1, "two_d">;
+
+def PTO_PTOLoopShapeEnum : PTO_I32Enum<
+  "PTOLoopShape", "PTO low-level lowering loop shape", [
+    PTO_PTOLoopShape_OneD,
+    PTO_PTOLoopShape_TwoD
+  ]>;
+
+def PTO_PTOLoweringChoiceAttr
+    : PTO_Attr<"PTOLoweringChoice", "lowering_choice"> {
+  let parameters = (ins
+    EnumParameter<PTO_PTOUpdateModeEnum>:$updateMode,
+    EnumParameter<PTO_PTOLoopShapeEnum>:$loopShape
+  );
+  let assemblyFormat = [{
+    `<` `update_mode` `=` $updateMode `,`
+         `loop_shape` `=` $loopShape `>`
+  }];
+  let description = [{
+    Per-op PTO low-level lowering choice. Encodes the selected update mode and loop
+    shape as one indivisible lowering decision.
+  }];
+}
+
 // ---------- tile_buf_config (NO b_fractal / s_fractal) ----------
 def TileBufConfigAttr : AttrDef<PTO_Dialect, "TileBufConfig"> {
   let mnemonic = "tile_buf_config";

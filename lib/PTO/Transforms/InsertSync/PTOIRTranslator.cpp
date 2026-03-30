@@ -114,7 +114,7 @@ void PTOIRTranslator::UpdateKernelArgMemInfo() {
 // ============================================================================
 void PTOIRTranslator::RecursionIR(Region *region) {
   auto result = region->walk<WalkOrder::PreOrder>([&](Operation *op) {
-    
+
     // --- Case A: 内存分配 (AllocTile) ---
     if (auto allocOp = dyn_cast<pto::AllocTileOp>(op)) {
       if (failed(UpdateAllocTileOpMemInfo(allocOp))) {
@@ -147,9 +147,6 @@ void PTOIRTranslator::RecursionIR(Region *region) {
     else if (auto castOp = dyn_cast<memref::ReinterpretCastOp>(op)) {
       UpdateAliasBufferInfo(castOp.getResult(), castOp.getSource());
     }
-    else if (auto movOp = dyn_cast<pto::MovOp>(op)) {
-      UpdateAliasBufferInfo(movOp.getResult(), movOp.getSrc());
-    }
     // [Fix] 添加 CollapseShape 和 ExpandShape 的支持
     else if (auto collapseOp = dyn_cast<memref::CollapseShapeOp>(op)) {
       UpdateAliasBufferInfo(collapseOp.getResult(), collapseOp.getSrc());
@@ -170,8 +167,15 @@ void PTOIRTranslator::RecursionIR(Region *region) {
     else if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
       UpdateIfOpInfo(ifOp);
       return WalkResult::skip();
+    }
+    else if (auto fusionRegion = dyn_cast<pto::FusionRegionOp>(op)) {
+      UpdateFusionRegionOpInfo(fusionRegion);
+      return WalkResult::skip();
     } 
     else if (auto yieldOp = dyn_cast<scf::YieldOp>(op)) {
+      UpdateYieldOpInfo(yieldOp);
+    }
+    else if (auto yieldOp = dyn_cast<pto::YieldOp>(op)) {
       UpdateYieldOpInfo(yieldOp);
     }
     // --- Case D: 带有 OpPipeInterface 的计算/搬运指令 ---
@@ -480,6 +484,13 @@ void PTOIRTranslator::UpdateIfOpInfo(scf::IfOp ifOp) {
   syncIR_.emplace_back(std::move(ifEndElement));
   index++;
 }
+
+void PTOIRTranslator::UpdateFusionRegionOpInfo(
+    pto::FusionRegionOp fusionRegion) {
+  // fusion_region is a transparent container for InsertSync: recurse into the
+  // body and model dependencies using the real operations inside it.
+  RecursionIR(&fusionRegion.getBody());
+}
  
 void PTOIRTranslator::UpdateYieldOpInfo(scf::YieldOp yieldOp) {
   auto *parentOp = yieldOp->getParentOp();
@@ -490,11 +501,23 @@ void PTOIRTranslator::UpdateYieldOpInfo(scf::YieldOp yieldOp) {
     UpdateAliasBufferInfo(resultVal, yieldVal.get());
   }
 }
+
+void PTOIRTranslator::UpdateYieldOpInfo(pto::YieldOp yieldOp) {
+  auto *parentOp = yieldOp->getParentOp();
+  if (!parentOp) return;
+
+  assert(parentOp->getResults().size() == yieldOp->getNumOperands());
+  for (auto [yieldedValue, resultValue] :
+       llvm::zip(yieldOp->getOperands(), parentOp->getResults())) {
+    UpdateAliasBufferInfo(resultValue, yieldedValue);
+  }
+}
  
 // ============================================================================
 // 8. 辅助函数
 // ============================================================================
 void PTOIRTranslator::UpdateAliasBufferInfo(Value result, Value source) {
+  if (!result || !source) return;
   if (!buffer2MemInfoMap_.contains(source)) return;
  
   int64_t deltaOffset = 0;
