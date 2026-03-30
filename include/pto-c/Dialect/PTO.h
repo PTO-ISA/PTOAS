@@ -66,7 +66,7 @@ intptr_t mlirPTOTileTypeGetRank(MlirType type);
 MlirType mlirPTOTileTypeGetElementType(MlirType type);
 const int64_t *mlirPTOTileTypeGetShape(MlirType type, intptr_t *numDimsOut);
 
-// ---- VPTO low-level types ----
+// ---- PTO Micro Instruction Set low-level types ----
 MLIR_CAPI_EXPORTED bool mlirPTOTypeIsAVRegType(MlirType type);
 MLIR_CAPI_EXPORTED MlirType mlirPTOVRegTypeGet(MlirContext ctx,
                                                int64_t elementCount,

@@ -320,7 +320,7 @@ build_one() {
   rm -rf "${out_dir}"
   mkdir -p "${out_dir}"
 
-  log "[$case_name] step 1/6: lower VPTO MLIR to LLVM IR"
+  log "[$case_name] step 1/6: lower PTO Micro Instruction Set MLIR to LLVM IR"
   "${PTOAS_BIN}" ${PTOAS_FLAGS} ${VPTO_FLAGS} \
     "${case_dir}/kernel.pto" -o "${llvm_ir}"
 
@@ -380,7 +380,7 @@ EOF
   log "[$case_name] output dir: ${out_dir}"
 }
 
-log "=== VPTO Host Validation ==="
+log "=== PTO Micro Instruction Set Host Validation ==="
 log "WORK_SPACE=${WORK_SPACE}"
 log "ASCEND_HOME_PATH=${ASCEND_HOME_PATH}"
 log "PTOAS_BIN=${PTOAS_BIN}"
@@ -392,4 +392,4 @@ for case_name in "${CASES[@]}"; do
   build_one "${case_name}"
 done
 
-log "All ${#CASES[@]} VPTO case(s) passed"
+log "All ${#CASES[@]} PTO Micro Instruction Set case(s) passed"

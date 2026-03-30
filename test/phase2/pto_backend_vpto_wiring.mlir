@@ -1,16 +1,16 @@
-// RUN: ./build/tools/ptoas/ptoas --pto-backend=vpto --emit-vpto %s -o - 2>/dev/null | FileCheck %s --check-prefix=VPTO
-// RUN: ./build/tools/ptoas/ptoas --pto-backend=vpto --vpto-print-ir %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SUMMARY --check-prefix=VPTO
+// RUN: ./build/tools/ptoas/ptoas --pto-backend=vpto --emit-vpto %s -o - 2>/dev/null | FileCheck %s --check-prefix=MICRO
+// RUN: ./build/tools/ptoas/ptoas --pto-backend=vpto --vpto-print-ir %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SUMMARY --check-prefix=MICRO
 // RUN: ./build/tools/ptoas/ptoas --pto-arch=a5 --pto-backend=emitc %s -o - 2>/dev/null | FileCheck %s --check-prefix=EMITC
 
-// SUMMARY: VPTO IR op: pto.copy_gm_to_ubuf
-// SUMMARY: VPTO IR op: pto.copy_ubuf_to_gm
-// VPTO-LABEL: func.func @pto_backend_vpto_wiring
-// VPTO: pto.copy_gm_to_ubuf
-// VPTO: pto.vlds
-// VPTO: pto.vabs
-// VPTO: pto.vsts
-// VPTO: pto.copy_ubuf_to_gm
-// VPTO-NOT: emitc.call_opaque
+// SUMMARY: PTO Micro Instruction Set IR op: pto.copy_gm_to_ubuf
+// SUMMARY: PTO Micro Instruction Set IR op: pto.copy_ubuf_to_gm
+// MICRO-LABEL: func.func @pto_backend_vpto_wiring
+// MICRO: pto.copy_gm_to_ubuf
+// MICRO: pto.vlds
+// MICRO: pto.vabs
+// MICRO: pto.vsts
+// MICRO: pto.copy_ubuf_to_gm
+// MICRO-NOT: emitc.call_opaque
 
 // EMITC: #include "pto/pto-inst.hpp"
 // EMITC-LABEL: __global__ AICORE void pto_backend_vpto_wiring(

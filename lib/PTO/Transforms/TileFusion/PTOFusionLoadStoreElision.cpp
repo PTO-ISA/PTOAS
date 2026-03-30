@@ -435,7 +435,7 @@ static bool elideLoadStoreRoundTripsInLeafBody(
     if (auto load = dyn_cast<pto::VldsOp>(op)) {
       Value inferredMask = inferVPTOLoadUserMask(load);
       if (!inferredMask) {
-        // VPTO vlds does not carry an explicit predicate operand. If use-side
+        // PTO Micro Instruction Set vlds does not carry an explicit predicate operand. If use-side
         // mask information is not uniquely recoverable, keep behavior
         // conservative by dropping only potentially aliasing tracked stores.
         pruneTrackedStoresForLoadBase(trackedStores, load.getSource());

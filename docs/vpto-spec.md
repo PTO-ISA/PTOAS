@@ -223,9 +223,9 @@ It does not describe lowering strategy.
 PTO micro Instruction source programs are not restricted to `pto` operations alone. In practice they also use shared MLIR dialect ops, most notably the full scalar operation surface of `arith` together with structured control-flow ops from `scf`, to express scalar constants, scalar arithmetic, type conversion, comparisons, and structured control flow around PTO vector or tile regions. These shared-dialect ops are part of the supported PTO micro Instruction source surface and should be regarded as part of PTO-ISA alongside `pto` dialect operations.
 
 - `vreg<T>`: `!pto.vreg<NxT>`
-  Fixed-width VPTO vector type with total width exactly 256 bytes.
+  Fixed-width PTO Micro Instruction Set vector type with total width exactly 256 bytes.
 - `mask`: `!pto.mask`
-  `TODO(user): extend this type entry to describe how the mask data type is represented in VPTO syntax and semantics.`
+  `TODO(user): extend this type entry to describe how the mask data type is represented in PTO Micro Instruction Set syntax and semantics.`
 - `align`: `!pto.align`
 - `buf`: buffer-like LLVM pointer type accepted by the dialect
 - `buf_like`: `memref<...>` or `!llvm.ptr<AS>` for stateless/predicate

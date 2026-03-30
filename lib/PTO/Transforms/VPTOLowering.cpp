@@ -1,4 +1,4 @@
-//===- VPTOLowering.cpp - Shared VPTO lowering helpers -------------------===//
+//===- VPTOLowering.cpp - Shared PTO Micro Instruction Set lowering helpers -------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -18,7 +18,7 @@ namespace pto {
 LogicalResult validateVPTOLoweringChoiceAttr(Operation *op, Attribute attr) {
   if (!attr) {
     op->emitOpError() << "requires '" << kPTOLoweringChoiceAttrName
-                      << "' on VPTO candidate ops";
+                      << "' on PTO Micro Instruction Set candidate ops";
     return failure();
   }
 
@@ -66,7 +66,7 @@ convertPTOUpdateModeToVPTOLoweringStrategy(PTOUpdateMode updateMode) {
   case PTOUpdateMode::NoPostUpdate:
     return VPTOLoweringStrategy::NoPostUpdate;
   }
-  llvm_unreachable("unsupported VPTO update mode");
+  llvm_unreachable("unsupported PTO Micro Instruction Set update mode");
 }
 
 PTOUpdateMode
@@ -77,7 +77,7 @@ convertVPTOLoweringStrategyToPTOUpdateMode(VPTOLoweringStrategy strategy) {
   case VPTOLoweringStrategy::NoPostUpdate:
     return PTOUpdateMode::NoPostUpdate;
   }
-  llvm_unreachable("unsupported VPTO lowering strategy");
+  llvm_unreachable("unsupported PTO Micro Instruction Set lowering strategy");
 }
 
 bool hasVPTOSameShapeLinearPath(ArrayRef<int64_t> rowStrides,

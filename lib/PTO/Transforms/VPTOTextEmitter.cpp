@@ -1,4 +1,4 @@
-//===- VPTOTextEmitter.cpp - VPTO textual LLVM-like emitter --------------===//
+//===- VPTOTextEmitter.cpp - PTO Micro Instruction Set textual LLVM-like emitter --------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -89,7 +89,7 @@ static LogicalResult writeReportFile(const VPTOEmissionOptions &options,
   llvm::raw_fd_ostream reportOS(options.unresolvedReportPath, ec,
                                 llvm::sys::fs::OF_Text);
   if (ec) {
-    diagOS << "VPTO emission failed: could not write unresolved report to '"
+    diagOS << "PTO Micro Instruction Set emission failed: could not write unresolved report to '"
            << options.unresolvedReportPath << "': " << ec.message() << "\n";
     return failure();
   }
@@ -378,7 +378,7 @@ private:
     for (Type argType : func.getFunctionType().getInputs()) {
       llvm::Type *llvmType = convertType(argType);
       if (!llvmType) {
-        diagOS << "VPTO emission failed: unsupported function argument type in "
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported function argument type in "
                << func.getName() << "\n";
         return failure();
       }
@@ -399,7 +399,7 @@ private:
     builder.SetInsertPoint(entry);
 
     if (func.getBlocks().size() != 1) {
-      diagOS << "VPTO emission failed: only single-block func.func is currently "
+      diagOS << "PTO Micro Instruction Set emission failed: only single-block func.func is currently "
                 "supported for Abs path\n";
       return failure();
     }
@@ -517,7 +517,7 @@ private:
     llvm::Value *upper = lookup(op.getUpperBound());
     llvm::Value *step = lookup(op.getStep());
     if (!lower || !upper || !step) {
-      diagOS << "VPTO emission failed: unresolved loop bounds in scf.for\n";
+      diagOS << "PTO Micro Instruction Set emission failed: unresolved loop bounds in scf.for\n";
       return failure();
     }
 
@@ -556,7 +556,7 @@ private:
   LogicalResult emitIfOp(scf::IfOp op) {
     llvm::Value *cond = lookup(op.getCondition());
     if (!cond) {
-      diagOS << "VPTO emission failed: unresolved condition in scf.if\n";
+      diagOS << "PTO Micro Instruction Set emission failed: unresolved condition in scf.if\n";
       return failure();
     }
 
@@ -595,7 +595,7 @@ private:
   LogicalResult emitVPTOCall(Operation *op) {
     auto selectionOr = selectIntrinsic(op);
     if (failed(selectionOr)) {
-      diagOS << "VPTO emission failed: could not select intrinsic for "
+      diagOS << "PTO Micro Instruction Set emission failed: could not select intrinsic for "
              << op->getName().getStringRef() << "\n";
       return failure();
     }
@@ -611,7 +611,7 @@ private:
     for (Value operand : op->getOperands()) {
       llvm::Value *llvmOperand = lookup(operand);
       if (!llvmOperand) {
-        diagOS << "VPTO emission failed: unresolved operand for "
+        diagOS << "PTO Micro Instruction Set emission failed: unresolved operand for "
                << op->getName().getStringRef() << "\n";
         return failure();
       }
@@ -749,7 +749,7 @@ private:
       auto dstImm = parsePipeImmediate(stringifyPIPE(dstPipe.getPipe()));
       auto eventImm = parseEventImmediate(stringifyEVENT(eventId.getEvent()));
       if (!srcImm || !dstImm || !eventImm) {
-        diagOS << "VPTO emission failed: could not encode sync immediates for "
+        diagOS << "PTO Micro Instruction Set emission failed: could not encode sync immediates for "
                << op->getName().getStringRef() << "\n";
         return failure();
       }
@@ -762,7 +762,7 @@ private:
     auto appendBarrierImmediate = [&](pto::PipeAttr pipe) -> LogicalResult {
       auto pipeImm = parsePipeImmediate(stringifyPIPE(pipe.getPipe()));
       if (!pipeImm) {
-        diagOS << "VPTO emission failed: could not encode barrier immediate for "
+        diagOS << "PTO Micro Instruction Set emission failed: could not encode barrier immediate for "
                << op->getName().getStringRef() << "\n";
         return failure();
       }
@@ -773,30 +773,30 @@ private:
     if (isa<pto::SetLoop2StrideOutToUbOp, pto::SetLoop1StrideOutToUbOp,
             pto::SetLoop2StrideUbToOutOp, pto::SetLoop1StrideUbToOutOp>(op)) {
       if (rawOperands.size() != 2) {
-        diagOS << "VPTO emission failed: expected two operands for loop config op\n";
+        diagOS << "PTO Micro Instruction Set emission failed: expected two operands for loop config op\n";
         return failure();
       }
       appendArg(packLoopPair(rawOperands[0], rawOperands[1]));
     } else if (isa<pto::SetLoopSizeOutToUbOp, pto::SetLoopSizeUbToOutOp>(op)) {
       if (rawOperands.size() != 2) {
-        diagOS << "VPTO emission failed: expected two operands for loop size op\n";
+        diagOS << "PTO Micro Instruction Set emission failed: expected two operands for loop size op\n";
         return failure();
       }
       llvm::Value *packed = packLoopSize(rawOperands[0], rawOperands[1]);
       if (!packed) {
-        diagOS << "VPTO emission failed: could not pack loop size op\n";
+        diagOS << "PTO Micro Instruction Set emission failed: could not pack loop size op\n";
         return failure();
       }
       appendArg(packed);
     } else if (isa<pto::CopyGmToUbufOp>(op)) {
       if (rawOperands.size() != 11) {
-        diagOS << "VPTO emission failed: expected eleven operands for copy_gm_to_ubuf\n";
+        diagOS << "PTO Micro Instruction Set emission failed: expected eleven operands for copy_gm_to_ubuf\n";
         return failure();
       }
       llvm::Value *config0 = packCopyGmToUbConfig0(rawOperands);
       llvm::Value *config1 = packCopyGmToUbConfig1(rawOperands);
       if (!config0 || !config1) {
-        diagOS << "VPTO emission failed: could not pack copy_gm_to_ubuf config\n";
+        diagOS << "PTO Micro Instruction Set emission failed: could not pack copy_gm_to_ubuf config\n";
         return failure();
       }
       appendArg(rawOperands[1]);
@@ -805,13 +805,13 @@ private:
       appendArg(config1);
     } else if (isa<pto::CopyUbufToGmOp>(op)) {
       if (rawOperands.size() != 8) {
-        diagOS << "VPTO emission failed: expected eight operands for copy_ubuf_to_gm\n";
+        diagOS << "PTO Micro Instruction Set emission failed: expected eight operands for copy_ubuf_to_gm\n";
         return failure();
       }
       llvm::Value *config0 = packCopyUbToGmConfig0(rawOperands);
       llvm::Value *config1 = packCopyUbToGmConfig1(rawOperands);
       if (!config0 || !config1) {
-        diagOS << "VPTO emission failed: could not pack copy_ubuf_to_gm config\n";
+        diagOS << "PTO Micro Instruction Set emission failed: could not pack copy_ubuf_to_gm config\n";
         return failure();
       }
       appendArg(rawOperands[1]);
@@ -833,22 +833,22 @@ private:
         return failure();
     } else if (isa<pto::PltB32Op>(op)) {
       if (rawOperands.size() != 1) {
-        diagOS << "VPTO emission failed: expected one operand for plt_b32\n";
+        diagOS << "PTO Micro Instruction Set emission failed: expected one operand for plt_b32\n";
         return failure();
       }
       llvm::Value *laneCount = castIntegerLikeToI32(rawOperands[0]);
       if (!laneCount) {
-        diagOS << "VPTO emission failed: could not cast plt_b32 lane count\n";
+        diagOS << "PTO Micro Instruction Set emission failed: could not cast plt_b32 lane count\n";
         return failure();
       }
       appendArg(laneCount);
     } else if (auto vlds = dyn_cast<pto::VldsOp>(op)) {
       if (rawOperands.size() != 2) {
-        diagOS << "VPTO emission failed: expected two operands for vlds\n";
+        diagOS << "PTO Micro Instruction Set emission failed: expected two operands for vlds\n";
         return failure();
       }
       if (!rawOperands[0]->getType()->isPointerTy()) {
-        diagOS << "VPTO emission failed: intrinsic ABI guard expected pointer "
+        diagOS << "PTO Micro Instruction Set emission failed: intrinsic ABI guard expected pointer "
                   "base for vlds, got "
                << *rawOperands[0]->getType() << "\n";
         return failure();
@@ -859,7 +859,7 @@ private:
                                           .getElementType());
       auto distImm = parseLoadDistImmediate(vlds.getDistAttr() ? *vlds.getDist() : "");
       if (!offsetBytes || !distImm) {
-        diagOS << "VPTO emission failed: could not encode vlds offset/dist\n";
+        diagOS << "PTO Micro Instruction Set emission failed: could not encode vlds offset/dist\n";
         return failure();
       }
       appendArg(rawOperands[0]);
@@ -868,7 +868,7 @@ private:
       appendArg(llvm::ConstantInt::get(getIntegerType(32), 0));
     } else if (auto vldsPost = dyn_cast<pto::VldsPostOp>(op)) {
       if (rawOperands.size() != 2) {
-        diagOS << "VPTO emission failed: expected two operands for vlds_post\n";
+        diagOS << "PTO Micro Instruction Set emission failed: expected two operands for vlds_post\n";
         return failure();
       }
       llvm::Value *offsetBytes =
@@ -878,7 +878,7 @@ private:
       auto distImm =
           parseLoadDistImmediate(vldsPost.getDistAttr() ? *vldsPost.getDist() : "NORM");
       if (!offsetBytes || !distImm) {
-        diagOS << "VPTO emission failed: could not encode vlds_post offset/dist\n";
+        diagOS << "PTO Micro Instruction Set emission failed: could not encode vlds_post offset/dist\n";
         return failure();
       }
       appendArg(rawOperands[0]);
@@ -887,11 +887,11 @@ private:
       appendArg(llvm::ConstantInt::get(getIntegerType(32), 1));
     } else if (auto vsts = dyn_cast<pto::VstsOp>(op)) {
       if (rawOperands.size() != 4) {
-        diagOS << "VPTO emission failed: expected four operands for vsts\n";
+        diagOS << "PTO Micro Instruction Set emission failed: expected four operands for vsts\n";
         return failure();
       }
       if (!rawOperands[1]->getType()->isPointerTy()) {
-        diagOS << "VPTO emission failed: intrinsic ABI guard expected pointer "
+        diagOS << "PTO Micro Instruction Set emission failed: intrinsic ABI guard expected pointer "
                   "base for vsts, got "
                << *rawOperands[1]->getType() << "\n";
         return failure();
@@ -903,7 +903,7 @@ private:
       auto distImm = parseStoreDistImmediate(
           vsts.getValue().getType(), vsts.getDistAttr() ? *vsts.getDist() : "");
       if (!offsetBytes || !distImm) {
-        diagOS << "VPTO emission failed: could not encode vsts offset/dist\n";
+        diagOS << "PTO Micro Instruction Set emission failed: could not encode vsts offset/dist\n";
         return failure();
       }
       appendArg(rawOperands[0]);
@@ -914,7 +914,7 @@ private:
       appendArg(rawOperands[3]);
     } else if (auto vstsPost = dyn_cast<pto::VstsPostOp>(op)) {
       if (rawOperands.size() != 4) {
-        diagOS << "VPTO emission failed: expected four operands for vsts_post\n";
+        diagOS << "PTO Micro Instruction Set emission failed: expected four operands for vsts_post\n";
         return failure();
       }
       llvm::Value *offsetBytes =
@@ -925,7 +925,7 @@ private:
           vstsPost.getValue().getType(),
           vstsPost.getDistAttr() ? *vstsPost.getDist() : "");
       if (!offsetBytes || !distImm) {
-        diagOS << "VPTO emission failed: could not encode vsts_post offset/dist\n";
+        diagOS << "PTO Micro Instruction Set emission failed: could not encode vsts_post offset/dist\n";
         return failure();
       }
       appendArg(rawOperands[0]);
@@ -964,7 +964,7 @@ private:
       llvm::Type *maskType = convertType(plt.getMask().getType());
       llvm::Type *scalarOutType = convertType(plt.getScalarOut().getType());
       if (!maskType || !scalarOutType) {
-        diagOS << "VPTO emission failed: unsupported result type for "
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported result type for "
                << op->getName().getStringRef() << "\n";
         return failure();
       }
@@ -973,7 +973,7 @@ private:
       llvm::Type *vecType = convertType(vldsPost.getResult().getType());
       llvm::Type *ptrType = convertType(vldsPost.getUpdatedSource().getType());
       if (!vecType || !ptrType) {
-        diagOS << "VPTO emission failed: unsupported result type for "
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported result type for "
                << op->getName().getStringRef() << "\n";
         return failure();
       }
@@ -981,12 +981,12 @@ private:
     } else if (op->getNumResults() == 1) {
       resultType = convertType(op->getResult(0).getType());
       if (!resultType) {
-        diagOS << "VPTO emission failed: unsupported result type for "
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported result type for "
                << op->getName().getStringRef() << "\n";
         return failure();
       }
     } else if (op->getNumResults() > 1) {
-      diagOS << "VPTO emission failed: multi-result VPTO calls are not yet "
+      diagOS << "PTO Micro Instruction Set emission failed: multi-result PTO Micro Instruction Set calls are not yet "
                 "supported in the Abs path\n";
       return failure();
     } else {
@@ -1016,7 +1016,7 @@ private:
     if (auto constant = dyn_cast<arith::ConstantOp>(op)) {
       llvm::Value *value = emitConstant(constant);
       if (!value) {
-        diagOS << "VPTO emission failed: unsupported arith.constant in Abs path\n";
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported arith.constant in Abs path\n";
         return failure();
       }
       bind(constant.getResult(), value);
@@ -1025,12 +1025,12 @@ private:
 
     if (auto pointerCast = dyn_cast<PointerCastOp>(op)) {
       if (pointerCast.getAddrs().empty()) {
-        diagOS << "VPTO emission failed: pto.pointer_cast requires at least one "
+        diagOS << "PTO Micro Instruction Set emission failed: pto.pointer_cast requires at least one "
                   "address operand\n";
         return failure();
       }
       if (pointerCast.getAddrs().size() != 1) {
-        diagOS << "VPTO emission failed: pto.pointer_cast with multiple address "
+        diagOS << "PTO Micro Instruction Set emission failed: pto.pointer_cast with multiple address "
                   "operands is not yet supported in Abs path\n";
         return failure();
       }
@@ -1038,7 +1038,7 @@ private:
       llvm::Value *addrI64 = castIntegerLikeToI64(addrValue);
       llvm::Type *dstType = convertType(pointerCast.getResult().getType());
       if (!addrI64 || !dstType || !dstType->isPointerTy()) {
-        diagOS << "VPTO emission failed: unsupported pto.pointer_cast lowering "
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported pto.pointer_cast lowering "
                   "to pointer ABI\n";
         return failure();
       }
@@ -1052,7 +1052,7 @@ private:
       llvm::Type *dstType = convertType(bindTile.getResult().getType());
       if (!source || !dstType || !dstType->isPointerTy() ||
           !source->getType()->isPointerTy()) {
-        diagOS << "VPTO emission failed: unsupported pto.bind_tile bridge to "
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported pto.bind_tile bridge to "
                   "pointer ABI\n";
         return failure();
       }
@@ -1065,7 +1065,7 @@ private:
     if (auto extract = dyn_cast<memref::ExtractAlignedPointerAsIndexOp>(op)) {
       llvm::Value *source = lookup(extract.getSource());
       if (!source) {
-        diagOS << "VPTO emission failed: unresolved memref source for "
+        diagOS << "PTO Micro Instruction Set emission failed: unresolved memref source for "
                   "extract_aligned_pointer_as_index\n";
         return failure();
       }
@@ -1090,7 +1090,7 @@ private:
       llvm::Value *input = lookup(cast.getIn());
       llvm::Value *result = emitCastLike(input, cast.getType());
       if (!result) {
-        diagOS << "VPTO emission failed: unsupported arith.index_castui\n";
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported arith.index_castui\n";
         return failure();
       }
       bind(cast.getResult(), result);
@@ -1122,7 +1122,7 @@ private:
         predicate = llvm::CmpInst::ICMP_SLT;
         break;
       default:
-        diagOS << "VPTO emission failed: unsupported arith.cmpi predicate in Abs "
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported arith.cmpi predicate in Abs "
                   "path\n";
         return failure();
       }
@@ -1169,13 +1169,13 @@ private:
 
     if (auto cast = dyn_cast<UnrealizedConversionCastOp>(op)) {
       if (cast->getNumOperands() != 1 || cast->getNumResults() != 1) {
-        diagOS << "VPTO emission failed: unsupported unrealized cast arity\n";
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported unrealized cast arity\n";
         return failure();
       }
       llvm::Value *input = lookup(cast.getInputs().front());
       llvm::Type *resultType = convertType(cast.getResults().front().getType());
       if (!input || !resultType) {
-        diagOS << "VPTO emission failed: unsupported unrealized cast types\n";
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported unrealized cast types\n";
         return failure();
       }
       if (input->getType() == resultType) {
@@ -1194,17 +1194,17 @@ private:
       llvm::Value *base = lookup(addPtr.getPtr());
       llvm::Value *offset = lookup(addPtr.getOffset());
       if (!base || !offset) {
-        diagOS << "VPTO emission failed: unresolved addptr operands\n";
+        diagOS << "PTO Micro Instruction Set emission failed: unresolved addptr operands\n";
         return failure();
       }
       llvm::Value *offsetI64 = castIntegerLikeToI64(offset);
       if (!offsetI64) {
-        diagOS << "VPTO emission failed: unsupported addptr offset type\n";
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported addptr offset type\n";
         return failure();
       }
       auto ptrType = dyn_cast<pto::PtrType>(addPtr.getResult().getType());
       if (!ptrType) {
-        diagOS << "VPTO emission failed: addptr result must be !pto.ptr\n";
+        diagOS << "PTO Micro Instruction Set emission failed: addptr result must be !pto.ptr\n";
         return failure();
       }
       bind(addPtr.getResult(),
@@ -1216,12 +1216,12 @@ private:
     if (auto castPtr = dyn_cast<pto::CastPtrOp>(op)) {
       llvm::Value *input = lookup(castPtr.getInput());
       if (!input) {
-        diagOS << "VPTO emission failed: unresolved castptr operand\n";
+        diagOS << "PTO Micro Instruction Set emission failed: unresolved castptr operand\n";
         return failure();
       }
       llvm::Value *result = emitCastLike(input, castPtr.getResult().getType());
       if (!result) {
-        diagOS << "VPTO emission failed: unsupported castptr types\n";
+        diagOS << "PTO Micro Instruction Set emission failed: unsupported castptr types\n";
         return failure();
       }
       bind(castPtr.getResult(), result);
@@ -1243,7 +1243,7 @@ private:
     if (op->getName().getDialectNamespace() == "pto")
       return emitVPTOCall(op);
 
-    diagOS << "VPTO emission failed: unsupported op in Abs path: "
+    diagOS << "PTO Micro Instruction Set emission failed: unsupported op in Abs path: "
            << op->getName().getStringRef() << "\n";
     return failure();
   }

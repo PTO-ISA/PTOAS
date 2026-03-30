@@ -1,7 +1,7 @@
-# VPTO Host Validation
+# PTO Micro Instruction Set Host Validation
 
-`test/vpto` provides an end-to-end A5 validation path for hand-curated VPTO
-cases whose input `kernel.pto` is already VPTO MLIR.
+`test/vpto` provides an end-to-end A5 validation path for hand-curated PTO Micro Instruction Set
+cases whose input `kernel.pto` is already PTO Micro Instruction Set MLIR.
 
 The driver script is:
 
@@ -80,7 +80,7 @@ test/vpto/cases/<case-name>/
 
 File roles:
 
-- `kernel.pto`: VPTO MLIR input consumed by `ptoas`
+- `kernel.pto`: PTO Micro Instruction Set MLIR input consumed by `ptoas`
 - `stub.cpp`: host-side fatobj stub that exports the final kernel symbol
 - `launch.cpp`: kernel launch wrapper
 - `main.cpp`: host executable entry for validation

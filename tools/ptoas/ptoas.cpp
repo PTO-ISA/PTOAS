@@ -238,7 +238,7 @@ static llvm::cl::opt<bool> enableInsertSync(
 
 static llvm::cl::opt<bool> enableOpFusion(
     "enable-op-fusion",
-    llvm::cl::desc("Enable the VPTO fusion pipeline "
+    llvm::cl::desc("Enable the PTO Micro Instruction Set fusion pipeline "
                    "(FusionPlan/OpScheduling/FusionRegionGen/"
                    "PTOToVPTO/LowLevelLoopFusion/FlattenFusionRegion). "
                    "Ignored by EmitC."),
@@ -257,12 +257,12 @@ static llvm::cl::opt<bool> testOnlyOpScheduling(
 static llvm::cl::opt<std::string>
     opLibDir("op-lib-dir",
              llvm::cl::desc("Deprecated OP-Lib template directory flag. "
-                            "Ignored by both EmitC and VPTO backends."),
+                            "Ignored by both EmitC and PTO Micro Instruction Set backends."),
              llvm::cl::value_desc("path"), llvm::cl::init(""));
 
 static llvm::cl::opt<bool>
     opFusionDebug("op-fusion-debug",
-                  llvm::cl::desc("Enable verbose debug logs for the VPTO "
+                  llvm::cl::desc("Enable verbose debug logs for the PTO Micro Instruction Set "
                                  "fusion pipeline"),
                   llvm::cl::init(false));
 
@@ -315,23 +315,23 @@ static llvm::cl::opt<std::string> ptoBackend(
 
 static llvm::cl::opt<bool> emitVPTO(
     "emit-vpto",
-    llvm::cl::desc("Write final post-pass VPTO IR to -o"),
+    llvm::cl::desc("Write final post-pass PTO Micro Instruction Set IR to -o"),
     llvm::cl::init(false));
 
 static llvm::cl::opt<bool> vptoPrintIR(
     "vpto-print-ir",
-    llvm::cl::desc("Print post-pass VPTO backend IR to stderr"),
+    llvm::cl::desc("Print post-pass PTO Micro Instruction Set backend IR to stderr"),
     llvm::cl::init(false));
 
 static llvm::cl::opt<std::string> vptoLoweringStrategy(
     "vpto-lowering-strategy",
-    llvm::cl::desc("VPTO vector lowering strategy: post-update or no-post-update"),
+    llvm::cl::desc("PTO Micro Instruction Set vector lowering strategy: post-update or no-post-update"),
     llvm::cl::value_desc("post-update|no-post-update"),
     llvm::cl::init("post-update"));
 
 static llvm::cl::opt<bool> dumpVPTOIR(
     "dump-vpto-ir",
-    llvm::cl::desc("Print post-pass VPTO backend IR to stderr"),
+    llvm::cl::desc("Print post-pass PTO Micro Instruction Set backend IR to stderr"),
     llvm::cl::init(false));
 
 static llvm::cl::opt<bool> ptoPrintSeamIR(
@@ -346,36 +346,36 @@ static llvm::cl::opt<std::string> ptoSeamIRFile(
 
 static llvm::cl::opt<bool> vptoPrintIntrinsics(
     "vpto-print-intrinsics",
-    llvm::cl::desc("Print VPTO intrinsic selection decisions to stderr"),
+    llvm::cl::desc("Print PTO Micro Instruction Set intrinsic selection decisions to stderr"),
     llvm::cl::init(false));
 
 static llvm::cl::opt<bool> vptoEmitHIVMText(
     "vpto-emit-hivm-text",
     llvm::cl::desc(
-        "After lowering to VPTO IR, emit textual LLVM/HIVM instead of raw "
-        "VPTO IR"),
+        "After lowering to PTO Micro Instruction Set IR, emit textual LLVM/HIVM instead of raw "
+        "PTO Micro Instruction Set IR"),
     llvm::cl::init(false));
 
 static llvm::cl::opt<bool> vptoEmitHIVMOfficialLLVM(
     "vpto-emit-hivm-llvm",
-    llvm::cl::desc("After lowering to VPTO IR, emit textual LLVM/HIVM via "
+    llvm::cl::desc("After lowering to PTO Micro Instruction Set IR, emit textual LLVM/HIVM via "
                    "the official LLVM dialect export path"),
     llvm::cl::init(false));
 
 static llvm::cl::opt<bool> vptoEmitHIVMOfficialBitcode(
     "vpto-emit-hivm-bc",
-    llvm::cl::desc("After lowering to VPTO IR, emit LLVM bitcode via the "
+    llvm::cl::desc("After lowering to PTO Micro Instruction Set IR, emit LLVM bitcode via the "
                    "official LLVM dialect export path"),
     llvm::cl::init(false));
 
 static llvm::cl::opt<bool> vptoAllowUnresolved(
     "vpto-allow-unresolved",
-    llvm::cl::desc("Emit explicit unresolved VPTO comments instead of failing"),
+    llvm::cl::desc("Emit explicit unresolved PTO Micro Instruction Set comments instead of failing"),
     llvm::cl::init(false));
 
 static llvm::cl::opt<std::string> vptoUnresolvedReport(
     "vpto-unresolved-report",
-    llvm::cl::desc("Write unresolved VPTO mappings to a sidecar report"),
+    llvm::cl::desc("Write unresolved PTO Micro Instruction Set mappings to a sidecar report"),
     llvm::cl::value_desc("path"), llvm::cl::init(""));
 
 static llvm::cl::opt<std::string> hivmUnresolvedReport(
@@ -732,11 +732,11 @@ static void addVPTOBackendMainlinePasses(OpPassManager &pm,
 static void printVPTOIROpSummary(ModuleOp module, llvm::raw_ostream &os) {
   for (func::FuncOp func : module.getOps<func::FuncOp>()) {
     for (Operation &op : func.getBody().front().getOperations()) {
-      os << "VPTO IR op: " << op.getName().getStringRef() << "\n";
+      os << "PTO Micro Instruction Set IR op: " << op.getName().getStringRef() << "\n";
       for (Region &region : op.getRegions()) {
         for (Block &block : region) {
           for (Operation &nested : block.getOperations())
-            os << "VPTO IR op: " << nested.getName().getStringRef() << "\n";
+            os << "PTO Micro Instruction Set IR op: " << nested.getName().getStringRef() << "\n";
         }
       }
     }
@@ -1204,7 +1204,7 @@ int main(int argc, char **argv) {
        vptoPrintIntrinsics || vptoAllowUnresolved ||
        !vptoUnresolvedReport.empty() || !hivmUnresolvedReport.empty() ||
        ptoPrintSeamIR || !ptoSeamIRFile.empty())) {
-    llvm::errs() << "Error: VPTO-specific flags require "
+    llvm::errs() << "Error: PTO Micro Instruction Set-specific flags require "
                     "--pto-backend=vpto.\n";
     return 1;
   }
@@ -1381,11 +1381,11 @@ int main(int argc, char **argv) {
   if (useVPTOBackendPipeline) {
     if (opFusionDebug && !enableA5FusionMainline) {
       llvm::errs() << "Warning: --op-fusion-debug is ignored because "
-                      "VPTO fusion mainline is not enabled.\n";
+                      "PTO Micro Instruction Set fusion mainline is not enabled.\n";
     }
     if (enableA5FusionMainline && vptoLoweringStrategy.getNumOccurrences() > 0) {
       llvm::errs() << "Warning: --vpto-lowering-strategy is ignored because "
-                      "VPTO fusion mainline uses per-op "
+                      "PTO Micro Instruction Set fusion mainline uses per-op "
                       "pto.lowering_choice.\n";
     }
   }
@@ -1440,7 +1440,7 @@ int main(int argc, char **argv) {
     if (ptoPrintSeamIR || !ptoSeamIRFile.empty()) {
       if (skipPreBackendPasses) {
         llvm::errs() << "Error: shared pre-backend seam IR is unavailable when "
-                        "the input is already VPTO IR.\n";
+                        "the input is already PTO Micro Instruction Set IR.\n";
         return 1;
       }
       if (ptoPrintSeamIR) {
@@ -1461,7 +1461,7 @@ int main(int argc, char **argv) {
         backendPM.addPass(createCSEPass());
       }
       if (failed(backendPM.run(*module))) {
-        llvm::errs() << "Error: VPTO backend lowering pass execution failed.\n";
+        llvm::errs() << "Error: PTO Micro Instruction Set backend lowering pass execution failed.\n";
         return 1;
       }
     }
@@ -1485,7 +1485,7 @@ int main(int argc, char **argv) {
     emissionPM.addPass(pto::createPTOVPTOPtrBoundaryPass());
     if (failed(emissionPM.run(*emissionModule))) {
       llvm::errs()
-          << "Error: VPTO pre-emission ptr-boundary pass execution failed.\n";
+          << "Error: PTO Micro Instruction Set pre-emission ptr-boundary pass execution failed.\n";
       return 1;
     }
 
@@ -1528,7 +1528,7 @@ int main(int argc, char **argv) {
                                                    outputFile.os(),
                                                    options, llvm::errs());
     if (failed(emissionStatus)) {
-      llvm::errs() << "Error: Failed to emit VPTO text.\n";
+      llvm::errs() << "Error: Failed to emit PTO Micro Instruction Set text.\n";
       return 1;
     }
     outputFile.keep();

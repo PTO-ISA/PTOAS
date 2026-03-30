@@ -12,7 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-// The VPTO backend is emitted from tools/ptoas rather than a TableGen pass;
+// The PTO Micro Instruction Set backend is emitted from tools/ptoas rather than a TableGen pass;
 // these registrations continue to describe the shared pre-backend pipeline.
 
 #ifndef MLIR_DIALECT_PTO_PASSES
@@ -149,9 +149,9 @@ def PTOFusionRegionGen : Pass<"pto-fusion-region-gen", "func::FuncOp"> {
 
 def PTOVPTOVersionSelection
     : Pass<"pto-vpto-version-selection", "func::FuncOp"> {
-  let summary = "Select and materialize per-op VPTO lowering variants";
+  let summary = "Select and materialize per-op PTO Micro Instruction Set lowering variants";
   let description = [{
-    Traverses all VPTO candidate PTO ops in a function and annotates each op
+    Traverses all PTO Micro Instruction Set candidate PTO ops in a function and annotates each op
     with a per-op `pto.lowering_choice` contract for downstream lowering.
   }];
   let constructor = "mlir::pto::createPTOVPTOVersionSelectionPass()";
@@ -274,11 +274,11 @@ def PTOVPTOIfCanonicalize
 def PTOVPTOExpandBridgeOps
     : Pass<"pto-vpto-expand-bridge-ops", "func::FuncOp"> {
   let summary =
-      "Expand temporary VPTO bridge ops back to emission-ready VPTO IR";
+      "Expand temporary PTO Micro Instruction Set bridge ops back to emission-ready PTO Micro Instruction Set IR";
   let description = [{
-    Low-level fusion may keep temporary bridge ops in VPTO IR so legality and
+    Low-level fusion may keep temporary bridge ops in PTO Micro Instruction Set IR so legality and
     alias analysis can still see memref-form operands. This pass expands those
-    bridge ops back to the existing emission-ready pointer-level VPTO forms
+    bridge ops back to the existing emission-ready pointer-level PTO Micro Instruction Set forms
     before backend emission.
   }];
   let constructor = "mlir::pto::createPTOVPTOExpandBridgeOpsPass()";
@@ -292,12 +292,12 @@ def PTOVPTOExpandBridgeOps
 def PTOVPTOPtrBoundary
     : Pass<"pto-vpto-ptr-boundary", "ModuleOp"> {
   let summary =
-      "Canonicalize the final VPTO emission boundary from memref-first IR to ptr ABI";
+      "Canonicalize the final PTO Micro Instruction Set emission boundary from memref-first IR to ptr ABI";
   let description = [{
     Runs the final emission-boundary ptr canonicalization after the backend
     mainline has finished its memref-first optimization pipeline. This pass
     rewrites eligible memref function arguments to same-space `!pto.ptr`,
-    rejects memref function results, canonicalizes supported body-level VPTO
+    rejects memref function results, canonicalizes supported body-level PTO Micro Instruction Set
     buffer-like ops to ptr-form, and drops dead boundary/view scaffold such as
     trivial `pto.castptr`, `pto.bind_tile`, `memref.subview`,
     `memref.reinterpret_cast`, and `memref.memory_space_cast` once they become
@@ -311,7 +311,7 @@ def PTOVPTOPtrBoundary
 
 def PTOLowLevelLoopFusion : Pass<"pto-low-level-loop-fusion", "ModuleOp"> {
   let summary =
-      "Fuse adjacent VPTO post-lowering loop nests inside pto.fusion_region";
+      "Fuse adjacent PTO Micro Instruction Set post-lowering loop nests inside pto.fusion_region";
   let description = [{
     Conservatively fuses adjacent post-lowering loop stages for already-planned
     fusion groups after PTOToVPTO. The formal input contract for this pass is
@@ -336,9 +336,9 @@ def PTOVPTOTrivialLoopCanonicalize
       "Simplify trivial scf.for loops while preserving aivector-scope carriers";
   let description = [{
     Re-applies the upstream scf.for trivial-loop simplifications after the
-    VPTO fusion-mainline canonicalizer, but explicitly skips loops marked with
+    PTO Micro Instruction Set fusion-mainline canonicalizer, but explicitly skips loops marked with
     `llvm.loop.aivector_scope` so the carrier loop shape remains available to
-    downstream VPTO passes and backend emission.
+    downstream PTO Micro Instruction Set passes and backend emission.
   }];
   let constructor = "mlir::pto::createPTOVPTOTrivialLoopCanonicalizePass()";
   let dependentDialects = ["mlir::func::FuncDialect",
@@ -349,9 +349,9 @@ def PTOVPTOTrivialLoopCanonicalize
 def PTOFusionPredicateElision
     : Pass<"pto-fusion-predicate-elision", "func::FuncOp"> {
   let summary =
-      "Elide redundant fusion-local VPTO plt predicate materialization";
+      "Elide redundant fusion-local PTO Micro Instruction Set plt predicate materialization";
   let description = [{
-    Scans `pto.fusion_region` bodies after the VPTO post-lowering CSE step and
+    Scans `pto.fusion_region` bodies after the PTO Micro Instruction Set post-lowering CSE step and
     prepares fusion-local redundant `pto.plt_*` predicate elimination before
     load/store cleanup and explicit flatten.
   }];
@@ -364,10 +364,10 @@ def PTOFusionPredicateElision
 def PTOFusionLoadStoreElision
     : Pass<"pto-fusion-load-store-elision", "func::FuncOp"> {
   let summary =
-      "Elide fusion-local VPTO load/store round trips before flattening";
+      "Elide fusion-local PTO Micro Instruction Set load/store round trips before flattening";
   let description = [{
     Removes local store materialization inside canonical fused loop bodies before
-    explicit flatten. The formal input contract is VPTO post-lowering
+    explicit flatten. The formal input contract is PTO Micro Instruction Set post-lowering
     `scf.for + pto.*` (carrier loop marked with `llvm.loop.aivector_scope`).
     It also performs conservative frontier-aware tail-store cleanup for
     non-escaping fusion-region internal buffers.
@@ -391,9 +391,9 @@ def PTOFlattenFusionRegion : Pass<"pto-flatten-fusion-region", "func::FuncOp"> {
 }
 
 def PTOToVPTO : Pass<"pto-to-vpto", "ModuleOp"> {
-  let summary = "Lower PTO tile ops to VPTO backend ops";
+  let summary = "Lower PTO tile ops to PTO Micro Instruction Set backend ops";
   let description = [{
-    Lowers PTO tile ops to VPTO backend ops. For already-planned fusion groups,
+    Lowers PTO tile ops to PTO Micro Instruction Set backend ops. For already-planned fusion groups,
     the pass rewrites the `pto.fusion_region` body in place and preserves the
     wrapper until explicit flatten. Residual non-fused PTO ops may continue to
     be lowered directly in their parent block and are not wrapped into

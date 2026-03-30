@@ -1,4 +1,4 @@
-//===- PTOToVPTOLowering.cpp - PTO to VPTO lowering helpers --------------===//
+//===- PTOToVPTOLowering.cpp - PTO to PTO Micro Instruction Set lowering helpers --------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -1543,7 +1543,7 @@ Value materializeBufferLikeAddress(Value value, Type elementType,
     return materializeBufferLikeAddress(bind.getSource(), elementType, memorySpace,
                                         rewriter, loc);
 
-  // Keep memref semantics through the VPTO mainline whenever possible.
+  // Keep memref semantics through the PTO Micro Instruction Set mainline whenever possible.
   Value memrefValue = materializeTileBufferView(value, rewriter, loc);
   if (memrefValue && isa<BaseMemRefType>(memrefValue.getType()))
     return memrefValue;
@@ -2332,7 +2332,7 @@ LogicalResult buildRowReduceVecScope(StringRef family,
                                      PatternRewriter &rewriter, Location loc) {
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return emitError(loc) << "unsupported VPTO row-reduce element type";
+    return emitError(loc) << "unsupported PTO Micro Instruction Set row-reduce element type";
 
   Value srcBuffer = materializeBufferBaseForStrategy(
       src, contract.elementType, getMemorySpace(src), strategy, rewriter, loc);
@@ -2420,7 +2420,7 @@ LogicalResult buildRowReduceVecScope(StringRef family,
       else if (family == "rowmin")
         reduced = rewriter.create<pto::VcminOp>(loc, vecType, srcVec, srcPredicate);
       else
-        return emitError(loc) << "unsupported VPTO row-reduce family: " << family;
+        return emitError(loc) << "unsupported PTO Micro Instruction Set row-reduce family: " << family;
 
       Value fullMask = buildAllPredicateMask(rewriter, loc, contract.elementType);
       if (family == "rowsum")
@@ -2469,7 +2469,7 @@ LogicalResult buildRowReduceVecScope(StringRef family,
     else if (family == "rowmin")
       reduced = rewriter.create<pto::VcminOp>(loc, vecType, srcVec, srcPredicate);
     else
-      return emitError(loc) << "unsupported VPTO row-reduce family: " << family;
+      return emitError(loc) << "unsupported PTO Micro Instruction Set row-reduce family: " << family;
 
     Value fullMask = buildAllPredicateMask(rewriter, loc, contract.elementType);
     if (family == "rowsum")
@@ -2492,7 +2492,7 @@ LogicalResult buildColReduceVecScope(StringRef family,
                                      PatternRewriter &rewriter, Location loc) {
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return emitError(loc) << "unsupported VPTO col-reduce element type";
+    return emitError(loc) << "unsupported PTO Micro Instruction Set col-reduce element type";
 
   Value srcBuffer = materializeBufferLikeAddress(src, contract.elementType,
                                                  getMemorySpace(src), rewriter, loc);
@@ -2805,7 +2805,7 @@ LogicalResult buildPartVecScope(StringRef family, const VPTOPartContract &contra
                                 PatternRewriter &rewriter, Location loc) {
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return emitError(loc) << "unsupported VPTO part element type";
+    return emitError(loc) << "unsupported PTO Micro Instruction Set part element type";
   Value src0Buffer = materializeBufferLikeAddress(src0, contract.elementType,
                                                   getMemorySpace(src0), rewriter, loc);
   Value src1Buffer = materializeBufferLikeAddress(src1, contract.elementType,
@@ -2927,7 +2927,7 @@ FailureOr<PTOLoopShape> resolveUnaryVecLoopShape(Operation *op, Value src,
   FailureOr<PTOLoopShape> loopShape = selectVPTOLoopShapeForFullWidthCols(
       {deriveStaticTileCols(src), deriveStaticTileCols(dst)}, validCols);
   if (failed(loopShape))
-    op->emitOpError("requires a resolvable VPTO loop shape");
+    op->emitOpError("requires a resolvable PTO Micro Instruction Set loop shape");
   return loopShape;
 }
 
@@ -2948,7 +2948,7 @@ FailureOr<PTOLoopShape> resolveBinaryVecLoopShape(Operation *op, Value src0,
        deriveStaticTileCols(dst)},
       validCols);
   if (failed(loopShape))
-    op->emitOpError("requires a resolvable VPTO loop shape");
+    op->emitOpError("requires a resolvable PTO Micro Instruction Set loop shape");
   return loopShape;
 }
 
@@ -2964,7 +2964,7 @@ FailureOr<PTOLoopShape> resolveExpandScalarVecLoopShape(Operation *op, Value dst
   FailureOr<PTOLoopShape> loopShape =
       selectVPTOLoopShapeForFullWidthCols({deriveStaticTileCols(dst)}, validCols);
   if (failed(loopShape))
-    op->emitOpError("requires a resolvable VPTO loop shape");
+    op->emitOpError("requires a resolvable PTO Micro Instruction Set loop shape");
   return loopShape;
 }
 
@@ -2975,7 +2975,7 @@ LogicalResult buildUnaryVecScope(StringRef family,
                                  PatternRewriter &rewriter, Location loc) {
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return emitError(loc) << "unsupported VPTO unary element type";
+    return emitError(loc) << "unsupported PTO Micro Instruction Set unary element type";
 
   Value srcBuffer = materializeBufferBaseForStrategy(
       src, contract.elementType, getMemorySpace(src), strategy, rewriter, loc);
@@ -3079,7 +3079,7 @@ LogicalResult buildUnaryVecScope(StringRef family,
     }
     FailureOr<Value> computed = buildUnaryValue(loaded, predicateState.mask);
     if (failed(computed))
-      return emitError(loc) << "unsupported VPTO unary family: " << family;
+      return emitError(loc) << "unsupported PTO Micro Instruction Set unary family: " << family;
     if (strategy == VPTOLoweringStrategy::PostUpdate) {
       auto vsts = rewriter.create<pto::VstsPostOp>(loc, storeBase.getType(), *computed,
                                                     storeBase, storeOffset, StringAttr(),
@@ -3118,7 +3118,7 @@ LogicalResult buildUnaryVecScope(StringRef family,
     FailureOr<Value> computed =
         buildUnaryValue(loaded.getResult(), predicateState.mask);
     if (failed(computed))
-      return emitError(loc) << "unsupported VPTO unary family: " << family;
+      return emitError(loc) << "unsupported PTO Micro Instruction Set unary family: " << family;
     rewriter.create<pto::VstsOp>(loc, *computed, dstBuffer, dstOffset,
                                   StringAttr(), predicateState.mask);
     rewriter.create<scf::YieldOp>(loc, ValueRange{predicateState.nextScalar});
@@ -3132,7 +3132,7 @@ LogicalResult buildUnaryVecScope(StringRef family,
     return emit2DBody();
   }
 
-  llvm_unreachable("unsupported VPTO loop shape");
+  llvm_unreachable("unsupported PTO Micro Instruction Set loop shape");
 }
 
 LogicalResult buildBinaryVecScope(StringRef family,
@@ -3143,7 +3143,7 @@ LogicalResult buildBinaryVecScope(StringRef family,
                                   PatternRewriter &rewriter, Location loc) {
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return emitError(loc) << "unsupported VPTO binary element type";
+    return emitError(loc) << "unsupported PTO Micro Instruction Set binary element type";
 
   Value src0Buffer = materializeBufferBaseForStrategy(
       src0, contract.elementType, getMemorySpace(src0), strategy, rewriter, loc);
@@ -3276,7 +3276,7 @@ LogicalResult buildBinaryVecScope(StringRef family,
     }
     FailureOr<Value> computed = buildBinaryValue(lhsValue, rhsValue, predicateState.mask);
     if (failed(computed))
-      return emitError(loc) << "unsupported VPTO binary family: " << family;
+      return emitError(loc) << "unsupported PTO Micro Instruction Set binary family: " << family;
     if (strategy == VPTOLoweringStrategy::PostUpdate) {
       auto vsts = rewriter.create<pto::VstsPostOp>(loc, dstBase.getType(), *computed,
                                                     dstBase, storeOffset, StringAttr(),
@@ -3322,7 +3322,7 @@ LogicalResult buildBinaryVecScope(StringRef family,
       FailureOr<Value> computed =
           buildBinaryValue(lhs.getResult(), rhs.getResult(), predicateState.mask);
       if (failed(computed))
-        return emitError(loc) << "unsupported VPTO binary family: " << family;
+        return emitError(loc) << "unsupported PTO Micro Instruction Set binary family: " << family;
       rewriter.create<pto::VstsOp>(loc, *computed, dstBuffer, dstOffset,
                                     StringAttr(), predicateState.mask);
       rewriter.create<scf::YieldOp>(loc, ValueRange{predicateState.nextScalar});
@@ -3350,7 +3350,7 @@ LogicalResult buildBinaryVecScope(StringRef family,
         rewriter.create<pto::VldsOp>(loc, vecType, src1Buffer, src1Offset, StringAttr());
     FailureOr<Value> computed = buildBinaryValue(lhs.getResult(), rhs.getResult(), predicate);
     if (failed(computed))
-      return emitError(loc) << "unsupported VPTO binary family: " << family;
+      return emitError(loc) << "unsupported PTO Micro Instruction Set binary family: " << family;
     rewriter.create<pto::VstsOp>(loc, *computed, dstBuffer, dstOffset,
                                   StringAttr(), predicate);
     return success();
@@ -3363,7 +3363,7 @@ LogicalResult buildBinaryVecScope(StringRef family,
     return emit2DBody();
   }
 
-  llvm_unreachable("unsupported VPTO loop shape");
+  llvm_unreachable("unsupported PTO Micro Instruction Set loop shape");
 }
 
 LogicalResult buildExpandScalarVecScope(const VPTOUnaryContract &contract,
@@ -3373,7 +3373,7 @@ LogicalResult buildExpandScalarVecScope(const VPTOUnaryContract &contract,
                                         Location loc) {
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return emitError(loc) << "unsupported VPTO expands element type";
+    return emitError(loc) << "unsupported PTO Micro Instruction Set expands element type";
 
   Value dstBuffer = materializeBufferLikeAddress(dst, contract.elementType,
                                                  getMemorySpace(dst), rewriter, loc);
@@ -3464,7 +3464,7 @@ LogicalResult buildExpandScalarVecScope(const VPTOUnaryContract &contract,
     return emit2DBody();
   }
 
-  llvm_unreachable("unsupported VPTO loop shape");
+  llvm_unreachable("unsupported PTO Micro Instruction Set loop shape");
 }
 
 LogicalResult buildScalarUnaryVecScope(StringRef family,
@@ -3476,7 +3476,7 @@ LogicalResult buildScalarUnaryVecScope(StringRef family,
                                        Location loc) {
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return emitError(loc) << "unsupported VPTO scalar-unary element type";
+    return emitError(loc) << "unsupported PTO Micro Instruction Set scalar-unary element type";
 
   Value srcBuffer = materializeBufferBaseForStrategy(
       src, contract.elementType, getMemorySpace(src), strategy, rewriter, loc);
@@ -3547,7 +3547,7 @@ LogicalResult buildScalarUnaryVecScope(StringRef family,
           rewriter.create<pto::VldsOp>(loc, vecType, srcBuffer, offset, StringAttr());
       FailureOr<Value> computed = emitComputed(loaded.getResult());
       if (failed(computed))
-        return emitError(loc) << "unsupported VPTO scalar-unary family: " << family;
+        return emitError(loc) << "unsupported PTO Micro Instruction Set scalar-unary family: " << family;
       rewriter.create<pto::VstsOp>(loc, *computed, dstBuffer, offset, StringAttr(),
                                     predicate);
     } else {
@@ -3566,7 +3566,7 @@ LogicalResult buildScalarUnaryVecScope(StringRef family,
                                                       vectorStepValue, StringAttr());
       FailureOr<Value> computed = emitComputed(loaded.getResult());
       if (failed(computed))
-        return emitError(loc) << "unsupported VPTO scalar-unary family: " << family;
+        return emitError(loc) << "unsupported PTO Micro Instruction Set scalar-unary family: " << family;
       auto vsts = rewriter.create<pto::VstsPostOp>(loc, dstPtr.getType(), *computed, dstPtr,
                                                     vectorStepValue, StringAttr(),
                                                     predicateState.mask);
@@ -3618,7 +3618,7 @@ LogicalResult buildScalarUnaryVecScope(StringRef family,
     else if (family == "lrelu")
       computed = rewriter.create<pto::VlreluOp>(loc, vecType, loaded.getResult(), scalar);
     else
-      return emitError(loc) << "unsupported VPTO scalar-unary family: " << family;
+      return emitError(loc) << "unsupported PTO Micro Instruction Set scalar-unary family: " << family;
     rewriter.create<pto::VstsOp>(loc, computed, dstBuffer, dstOffset,
                                   StringAttr(), predicate);
     return success();
@@ -3631,7 +3631,7 @@ LogicalResult buildScalarUnaryVecScope(StringRef family,
     return emit2DBody();
   }
 
-  llvm_unreachable("unsupported VPTO loop shape");
+  llvm_unreachable("unsupported PTO Micro Instruction Set loop shape");
 }
 
 LogicalResult buildScalarBitwiseVecScope(StringRef family,
@@ -3641,7 +3641,7 @@ LogicalResult buildScalarBitwiseVecScope(StringRef family,
                                          Location loc) {
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return emitError(loc) << "unsupported VPTO scalar-bitwise element type";
+    return emitError(loc) << "unsupported PTO Micro Instruction Set scalar-bitwise element type";
 
   Value srcBuffer = materializeBufferLikeAddress(src, contract.elementType,
                                                  getMemorySpace(src), rewriter, loc);
@@ -3704,7 +3704,7 @@ LogicalResult buildScalarBitwiseVecScope(StringRef family,
     computed =
         rewriter.create<pto::VxorOp>(loc, vecType, loaded.getResult(), scalarVec, predicate);
   else
-    return emitError(loc) << "unsupported VPTO scalar-bitwise family: " << family;
+    return emitError(loc) << "unsupported PTO Micro Instruction Set scalar-bitwise family: " << family;
   rewriter.create<pto::VstsOp>(loc, computed, dstBuffer, offset, StringAttr(),
                                 predicate);
   return success();
@@ -3724,7 +3724,7 @@ LogicalResult buildScalarDivVecScope(const VPTOUnaryContract &contract,
                                      PatternRewriter &rewriter, Location loc) {
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return emitError(loc) << "unsupported VPTO divs element type";
+    return emitError(loc) << "unsupported PTO Micro Instruction Set divs element type";
 
   Value srcBuffer = materializeBufferBaseForStrategy(
       src, contract.elementType, getMemorySpace(src), strategy, rewriter, loc);
@@ -3884,7 +3884,7 @@ LogicalResult buildScalarDivVecScope(const VPTOUnaryContract &contract,
     return emit2DBody();
   }
 
-  llvm_unreachable("unsupported VPTO loop shape");
+  llvm_unreachable("unsupported PTO Micro Instruction Set loop shape");
 }
 
 LogicalResult checkExpandContract(Operation *op,
@@ -3922,7 +3922,7 @@ LogicalResult buildRowExpandVecScope(const VPTOExpandContract &contract,
                                      PatternRewriter &rewriter, Location loc) {
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return emitError(loc) << "unsupported VPTO rowexpand element type";
+    return emitError(loc) << "unsupported PTO Micro Instruction Set rowexpand element type";
 
   Value srcBuffer = materializeBufferBaseForStrategy(
       src, contract.elementType, getMemorySpace(src), strategy, rewriter, loc);
@@ -4024,7 +4024,7 @@ LogicalResult buildColExpandVecScope(const VPTOExpandContract &contract,
                                      PatternRewriter &rewriter, Location loc) {
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return emitError(loc) << "unsupported VPTO colexpand element type";
+    return emitError(loc) << "unsupported PTO Micro Instruction Set colexpand element type";
 
   Value srcBuffer = materializeBufferLikeAddress(src, contract.elementType,
                                                  getMemorySpace(src), rewriter, loc);
@@ -4303,7 +4303,7 @@ LogicalResult lowerTLOAD(TLoadOp op, PatternRewriter &rewriter) {
 
   ResolvedTensorView sourceView;
   if (!resolveTensorView(op.getSrc(), sourceView, rewriter, op.getLoc()))
-    return op.emitOpError("requires a recoverable source tensor view for VPTO lowering");
+    return op.emitOpError("requires a recoverable source tensor view for PTO Micro Instruction Set lowering");
 
   StringRef sourceLayout =
       inferVecTransferLayoutFromTile(stringifyLayoutAttr(sourceView.layoutAttr),
@@ -4356,7 +4356,7 @@ LogicalResult lowerTLOAD(TLoadOp op, PatternRewriter &rewriter) {
   Value sourceOffset =
       materializeI64Ofr(sourceView.offsetElems, rewriter, op.getLoc());
   if (!sourceOffset)
-    return op.emitOpError("requires a materializable source offset for VPTO lowering");
+    return op.emitOpError("requires a materializable source offset for PTO Micro Instruction Set lowering");
   Value sourceBase = adjustPointerByElemOffset(sourceBuffer, sourceOffset, elemBytes,
                                               rewriter, op.getLoc());
   if (!sourceBase)
@@ -4710,7 +4710,7 @@ LogicalResult lowerTRSQRT(TRsqrtOp op, PatternRewriter &rewriter) {
 
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return op.emitOpError("trsqrt lowering requires a supported VPTO vector element type");
+    return op.emitOpError("trsqrt lowering requires a supported PTO Micro Instruction Set vector element type");
 
   Value srcBuffer = materializeBufferLikeAddress(op.getSrc(), contract.elementType,
                                                  getMemorySpace(op.getSrc()), rewriter,
@@ -4871,7 +4871,7 @@ LogicalResult lowerTCVT(TCvtOp op, PatternRewriter &rewriter) {
   auto srcVecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   auto dstVecType = getVPTOVRegType(rewriter.getContext(), dstElementType);
   if (!srcVecType || !dstVecType)
-    return op.emitOpError("tcvt lowering requires legal VPTO vector types");
+    return op.emitOpError("tcvt lowering requires legal PTO Micro Instruction Set vector types");
 
   Value srcBuffer = materializeBufferLikeAddress(op.getSrc(), contract.elementType,
                                                  getMemorySpace(op.getSrc()), rewriter,
@@ -5298,7 +5298,7 @@ LogicalResult lowerTTRANS(TTransOp op, PatternRewriter &rewriter) {
   auto indexElemType = rewriter.getIntegerType(32);
   auto indexVecType = getVPTOVRegType(rewriter.getContext(), indexElemType);
   if (!dataVecType || !indexVecType)
-    return op.emitOpError("ttrans lowering requires supported VPTO vector types");
+    return op.emitOpError("ttrans lowering requires supported PTO Micro Instruction Set vector types");
 
   Value srcBuffer = materializeBufferPointer(op.getSrc(), contract.elementType,
                                              getMemorySpace(op.getSrc()), rewriter,
@@ -5395,7 +5395,7 @@ LogicalResult lowerTFillPadCommon(FillPadOpTy op, PatternRewriter &rewriter,
 
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return op.emitOpError("fillpad lowering requires supported VPTO vector element type");
+    return op.emitOpError("fillpad lowering requires supported PTO Micro Instruction Set vector element type");
 
   Value srcBuffer = materializeBufferLikeAddress(op.getSrc(), contract.elementType,
                                                  getMemorySpace(op.getSrc()), rewriter,
@@ -5572,7 +5572,7 @@ LogicalResult lowerTGather(TGatherOp op, PatternRewriter &rewriter) {
 
   auto dataVecType = getVPTOVRegType(rewriter.getContext(), dataElementType);
   if (!dataVecType)
-    return op.emitOpError("tgather lowering requires supported VPTO data type");
+    return op.emitOpError("tgather lowering requires supported PTO Micro Instruction Set data type");
 
   Value srcBuffer = materializeBufferPointer(op.getSrc(), dataElementType,
                                              getMemorySpace(op.getSrc()), rewriter,
@@ -5610,7 +5610,7 @@ LogicalResult lowerTGather(TGatherOp op, PatternRewriter &rewriter) {
     auto indexIntegerType = dyn_cast<IntegerType>(indexElementType);
     auto indexVecType = getVPTOVRegType(rewriter.getContext(), indexElementType);
     if (!indexIntegerType || !indexVecType)
-      return op.emitOpError("tgather index lowering requires integer indices with supported VPTO vector type");
+      return op.emitOpError("tgather index lowering requires integer indices with supported PTO Micro Instruction Set vector type");
     if (indexVecType.getElementCount() != dataVecType.getElementCount())
       return op.emitOpError("tgather index lowering currently requires matching data/index vector widths");
 
@@ -5749,7 +5749,7 @@ LogicalResult lowerTGatherB(TGatherBOp op, PatternRewriter &rewriter) {
   auto offsetVecType =
       getVPTOVRegType(rewriter.getContext(), getElementType(op.getOffsets()));
   if (!dataVecType || !offsetVecType)
-    return op.emitOpError("tgatherb lowering requires supported VPTO vector types");
+    return op.emitOpError("tgatherb lowering requires supported PTO Micro Instruction Set vector types");
 
   Value srcBuffer = materializeBufferPointer(op.getSrc(), dataElementType,
                                              getMemorySpace(op.getSrc()), rewriter,
@@ -6314,7 +6314,7 @@ LogicalResult lowerTSelS(TSelSOp op, PatternRewriter &rewriter) {
 
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return op.emitOpError("tsels lowering requires a supported VPTO vector element type");
+    return op.emitOpError("tsels lowering requires a supported PTO Micro Instruction Set vector element type");
 
   Value maskBuffer = materializeBufferLikeAddress(op.getMask(), contract.elementType,
                                                   getMemorySpace(op.getMask()), rewriter,
@@ -6445,7 +6445,7 @@ LogicalResult lowerTSel(TSelOp op, PatternRewriter &rewriter) {
 
   auto vecType = getVPTOVRegType(rewriter.getContext(), contract.elementType);
   if (!vecType)
-    return op.emitOpError("tsel lowering requires a supported VPTO vector element type");
+    return op.emitOpError("tsel lowering requires a supported PTO Micro Instruction Set vector element type");
 
   Value c0 = rewriter.create<arith::ConstantIndexOp>(op.getLoc(), 0);
   Value c1 = rewriter.create<arith::ConstantIndexOp>(op.getLoc(), 1);
@@ -6914,7 +6914,7 @@ LogicalResult lowerTRowExpandBinaryLike(OpTy op, PatternRewriter &rewriter,
   auto vecType = getVPTOVRegType(rewriter.getContext(), elementType);
   if (!vecType)
     return op.emitOpError() << family
-                            << " lowering requires a legal VPTO vector type";
+                            << " lowering requires a legal PTO Micro Instruction Set vector type";
 
   Value baseBuffer = materializeBufferBaseForStrategy(
       baseSrc, elementType, getMemorySpace(baseSrc), strategy, rewriter,
@@ -7096,7 +7096,7 @@ LogicalResult lowerTSTORE(TStoreOp op, PatternRewriter &rewriter) {
 
   ResolvedTensorView destinationView;
   if (!resolveTensorView(op.getDst(), destinationView, rewriter, op.getLoc()))
-    return op.emitOpError("requires a recoverable destination tensor view for VPTO lowering");
+    return op.emitOpError("requires a recoverable destination tensor view for PTO Micro Instruction Set lowering");
 
   StringRef sourceTileLayout = deriveTileLayout(op.getSrc());
   StringRef destinationLayout =
@@ -7147,7 +7147,7 @@ LogicalResult lowerTSTORE(TStoreOp op, PatternRewriter &rewriter) {
   Value destinationOffset =
       materializeI64Ofr(destinationView.offsetElems, rewriter, op.getLoc());
   if (!destinationOffset)
-    return op.emitOpError("requires a materializable destination offset for VPTO lowering");
+    return op.emitOpError("requires a materializable destination offset for PTO Micro Instruction Set lowering");
   Value destinationBase =
       adjustPointerByElemOffset(destinationBuffer, destinationOffset, elemBytes, rewriter,
                                 op.getLoc());

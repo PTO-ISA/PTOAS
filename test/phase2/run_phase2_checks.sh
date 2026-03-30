@@ -27,7 +27,7 @@ if [[ ! -x "${ptoas_bin}" ]]; then
   exit 1
 fi
 
-echo "phase2 check: VPTO manifest inventory"
+echo "phase2 check: PTO Micro Instruction Set manifest inventory"
 python3 test/vpto/scripts/check_vpto_coverage.py
 
 for required in CopyGmToUbuf CopyUbufToGm Vlds Vabs Vsts; do
@@ -96,7 +96,7 @@ echo "phase2 check: tstore_domain_todos.mlir"
 
 echo "phase2 check: pto_backend_vpto_wiring.mlir"
 "${ptoas_bin}" --pto-backend=vpto --emit-vpto test/phase2/pto_backend_vpto_wiring.mlir -o - 2>/dev/null | \
-  "${filecheck_bin}" --check-prefix=VPTO test/phase2/pto_backend_vpto_wiring.mlir
+  "${filecheck_bin}" --check-prefix=PTO Micro Instruction Set test/phase2/pto_backend_vpto_wiring.mlir
 
 echo "phase2 check: pto_backend_vpto_wiring.mlir EmitC smoke"
 "${ptoas_bin}" --pto-arch=a5 --pto-backend=emitc test/phase2/pto_backend_vpto_wiring.mlir -o - 2>/dev/null | \

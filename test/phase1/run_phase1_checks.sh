@@ -51,7 +51,7 @@ backend_switch_output="$(mktemp)"
 "${ptoas_bin}" --pto-backend=vpto test/phase1/vpto_backend_switch.mlir -o - > "${backend_switch_output}"
 FileCheck test/phase1/vpto_backend_switch.mlir < "${backend_switch_output}"
 if rg -n "llvm\\.hivm" "${backend_switch_output}" >/dev/null; then
-  echo "error: backend switch emitted deferred HIVM text instead of corrected VPTO text" >&2
+  echo "error: backend switch emitted deferred HIVM text instead of corrected PTO Micro Instruction Set text" >&2
   rm -f "${backend_switch_output}"
   exit 1
 fi

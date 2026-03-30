@@ -1,4 +1,4 @@
-//===- VPTOLLVMEmitter.cpp - VPTO to official LLVM IR text emitter -------===//
+//===- VPTOLLVMEmitter.cpp - PTO Micro Instruction Set to official LLVM IR text emitter -------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -723,7 +723,7 @@ static LogicalResult normalizePtoMemRefSpaces(ModuleOp module,
   patterns.add<ConvertPtoMemRefSpaceCarrierOp>(typeConverter, context);
 
   if (failed(applyPartialConversion(module, target, std::move(patterns)))) {
-    diagOS << "VPTO LLVM emission failed: memref address-space normalization "
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: memref address-space normalization "
               "failed\n";
     return failure();
   }
@@ -747,7 +747,7 @@ static LogicalResult normalizePtoMemRefSpaces(ModuleOp module,
   WalkResult leftover = module.walk([&](Operation *op) {
     if (hasPtoMemRefMemorySpace(op->getOperandTypes()) ||
         hasPtoMemRefMemorySpace(op->getResultTypes())) {
-      diagOS << "VPTO LLVM emission failed: residual PTO memref address space on op "
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: residual PTO memref address space on op "
              << op->getName().getStringRef() << "\n";
       op->print(diagOS);
       diagOS << "\n";
@@ -1020,7 +1020,7 @@ static LogicalResult normalizePtoPtrsToLLVM(ModuleOp module, llvm::raw_ostream &
   patterns.add<ConvertPtoPtrCarrierOp>(typeConverter, context);
 
   if (failed(applyPartialConversion(module, target, std::move(patterns)))) {
-    diagOS << "VPTO LLVM emission failed: pto.ptr normalization failed\n";
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: pto.ptr normalization failed\n";
     return failure();
   }
 
@@ -1137,7 +1137,7 @@ static FailureOr<Value> requirePointerABIAddress(Operation *anchor, Value addres
   if (isa<LLVM::LLVMPointerType>(address.getType()))
     return address;
 
-  diagOS << "VPTO LLVM emission failed: expected pointer-ABI address after "
+  diagOS << "PTO Micro Instruction Set LLVM emission failed: expected pointer-ABI address after "
             "pre-emit canonicalization, but saw "
          << address.getType() << " on op ";
   anchor->print(diagOS);
@@ -1172,7 +1172,7 @@ static FailureOr<Value> buildPltB32Mask(IRRewriter &builder, ModuleOp module,
   // llvm.hivm.plt.b32.v300(i32 64), i.e. a canonical "all 64 b32 lanes active"
   // form that the backend accepts. Reproduce that observed lowering here; do
   // not treat it as evidence that pset_b32 and plt_b32 are generally
-  // interchangeable at the source or VPTO level.
+  // interchangeable at the source or PTO Micro Instruction Set level.
   Value laneCountValue = getI32Constant(builder, loc, laneCount);
   auto maskType = VectorType::get({256}, builder.getI1Type());
   auto funcType =
@@ -1217,7 +1217,7 @@ static FailureOr<Value> buildPredicateMaskFromPattern(IRRewriter &builder,
                                                       llvm::raw_ostream &diagOS) {
   auto laneCount = parsePredicatePatternLaneCount(pattern, bitWidth);
   if (!laneCount) {
-    diagOS << "VPTO LLVM emission failed: unsupported predicate pattern "
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: unsupported predicate pattern "
            << pattern << " for b" << bitWidth << "\n";
     return failure();
   }
@@ -1256,7 +1256,7 @@ static FailureOr<Value> buildPsetB32Mask(IRRewriter &builder, Location loc,
     // pset_b32(PAT_ALL) -> __builtin_cce_pset_b32.
     return buildPltB32Mask(builder, module, loc, /*laneCount=*/64, diagOS);
 
-  diagOS << "VPTO LLVM emission failed: unsupported pset_b32 pattern "
+  diagOS << "PTO Micro Instruction Set LLVM emission failed: unsupported pset_b32 pattern "
          << pattern << "\n";
   return failure();
 }
@@ -1268,7 +1268,7 @@ static FailureOr<Value> buildPsetB16Mask(IRRewriter &builder, Location loc,
   if (pattern == "PAT_ALL")
     return buildPltB16Mask(builder, module, loc, /*laneCount=*/128, diagOS);
 
-  diagOS << "VPTO LLVM emission failed: unsupported pset_b16 pattern "
+  diagOS << "PTO Micro Instruction Set LLVM emission failed: unsupported pset_b16 pattern "
          << pattern << "\n";
   return failure();
 }
@@ -1880,7 +1880,7 @@ guardNoMemRefIntrinsicArgs(Operation *op, StringRef calleeName,
     Type argType = arg.getType();
     if (!isa<MemRefType, UnrankedMemRefType>(argType))
       continue;
-    diagOS << "VPTO LLVM emission failed: intrinsic ABI guard rejected memref "
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: intrinsic ABI guard rejected memref "
               "argument #"
            << idx << " for " << calleeName << " from "
            << op->getName().getStringRef() << " (" << argType << ")\n";
@@ -1950,7 +1950,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
   if (auto vbr = dyn_cast<pto::VbrOp>(op)) {
     auto calleeName = getConfirmedCallee(op);
     if (failed(calleeName)) {
-      diagOS << "VPTO LLVM emission failed: unsupported op "
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: unsupported op "
              << op->getName().getStringRef() << "\n";
       return failure();
     }
@@ -1958,7 +1958,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
     Type resultType = convertVPTOType(vbr.getResult().getType(), builder);
     Type scalarType = vbr.getValue().getType();
     if (!resultType || !scalarType) {
-      diagOS << "VPTO LLVM emission failed: could not materialize vbr types\n";
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: could not materialize vbr types\n";
       return failure();
     }
 
@@ -1972,7 +1972,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
 
   auto calleeName = getConfirmedCallee(op);
   if (failed(calleeName)) {
-    diagOS << "VPTO LLVM emission failed: unsupported op "
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: unsupported op "
            << op->getName().getStringRef() << "\n";
     return failure();
   }
@@ -2120,7 +2120,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
     auto dist = parseLoadDistImmediate(vlds.getDist().value_or("NORM"));
     if (!elementType || failed(offsetBytes) || failed(basePtr) || !dist) {
       if (elementType && succeeded(basePtr) && !dist)
-        diagOS << "VPTO LLVM emission failed: unsupported vlds dist immediate\n";
+        diagOS << "PTO Micro Instruction Set LLVM emission failed: unsupported vlds dist immediate\n";
       return failure();
     }
     callArgs.push_back(*basePtr);
@@ -2206,7 +2206,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
     Type vecType = resultTypes.front();
     Type maskType = convertVPTOType(mask.getType(), builder);
     if (input.getType() != vecType || mask.getType() != maskType) {
-      diagOS << "VPTO LLVM emission failed: unexpected vabs operand types\n";
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: unexpected vabs operand types\n";
       return failure();
     }
     callArgs.push_back(input);
@@ -2217,7 +2217,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
     Type vecType = resultTypes.front();
     Type maskType = convertVPTOType(mask.getType(), builder);
     if (input.getType() != vecType || mask.getType() != maskType) {
-      diagOS << "VPTO LLVM emission failed: unexpected vexp operand types\n";
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: unexpected vexp operand types\n";
       return failure();
     }
     callArgs.push_back(input);
@@ -2229,11 +2229,11 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
     Type scalarType = getElementTypeFromVectorLike(vdup.getResult().getType());
     bool vectorInput = isa<VectorType, pto::VRegType>(vdup.getInput().getType());
     if (!vectorInput && (!scalarType || vdup.getInput().getType() != scalarType)) {
-      diagOS << "VPTO LLVM emission failed: unexpected vdup operand types\n";
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: unexpected vdup operand types\n";
       return failure();
     }
     if (vectorInput && vdup.getInput().getType() != resultTypes.front()) {
-      diagOS << "VPTO LLVM emission failed: vector-input vdup requires matching result type\n";
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: vector-input vdup requires matching result type\n";
       return failure();
     }
     auto mask = buildPltB32Mask(builder, module, loc, /*laneCount=*/64, diagOS);
@@ -2252,7 +2252,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
     callArgs.push_back(op->getOperand(1));
     auto laneCount = getElementCountFromVectorLike(op->getResult(0).getType());
     if (!laneCount) {
-      diagOS << "VPTO LLVM emission failed: could not determine lane count for "
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: could not determine lane count for "
              << op->getName().getStringRef() << "\n";
       return failure();
     }
@@ -2314,13 +2314,13 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
   } else if (auto vtrc = dyn_cast<pto::VtrcOp>(op)) {
     auto roundMode = parseRoundModeImmediate(vtrc.getRoundMode());
     if (!roundMode) {
-      diagOS << "VPTO LLVM emission failed: unsupported round mode "
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: unsupported round mode "
              << vtrc.getRoundMode() << "\n";
       return failure();
     }
     auto laneCount = getElementCountFromVectorLike(vtrc.getResult().getType());
     if (!laneCount) {
-      diagOS << "VPTO LLVM emission failed: could not determine lane count for "
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: could not determine lane count for "
              << op->getName().getStringRef() << "\n";
       return failure();
     }
@@ -2335,7 +2335,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
     Type resultElemType = getElementTypeFromVectorLike(vcvt.getResult().getType());
     auto inputLanes = getElementCountFromVectorLike(vcvt.getInput().getType());
     if (!inputElemType || !resultElemType || !inputLanes) {
-      diagOS << "VPTO LLVM emission failed: could not determine vcvt type shape\n";
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: could not determine vcvt type shape\n";
       return failure();
     }
 
@@ -2349,7 +2349,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
       auto part =
           vcvt.getPartAttr() ? parsePartImmediate(*vcvt.getPart()) : std::nullopt;
       if (!roundMode || !sat || !part) {
-        diagOS << "VPTO LLVM emission failed: f32->bf16 vcvt requires valid "
+        diagOS << "PTO Micro Instruction Set LLVM emission failed: f32->bf16 vcvt requires valid "
                   "round_mode/sat/part attrs\n";
         return failure();
       }
@@ -2364,7 +2364,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
       auto part =
           vcvt.getPartAttr() ? parsePartImmediate(*vcvt.getPart()) : std::nullopt;
       if (!part) {
-        diagOS << "VPTO LLVM emission failed: bf16->f32 vcvt requires valid "
+        diagOS << "PTO Micro Instruction Set LLVM emission failed: bf16->f32 vcvt requires valid "
                   "part attr\n";
         return failure();
       }
@@ -2374,7 +2374,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
       callArgs.push_back(*mask);
       callArgs.push_back(getI32Constant(builder, loc, *part));
     } else {
-      diagOS << "VPTO LLVM emission failed: unsupported vcvt type pair "
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: unsupported vcvt type pair "
              << vcvt.getInput().getType() << " -> " << vcvt.getResult().getType()
              << "\n";
       return failure();
@@ -2388,7 +2388,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
                                         vsts.getDist().value_or(""));
     if (!elementType || failed(offsetBytes) || failed(basePtr) || !dist) {
       if (elementType && succeeded(basePtr) && !dist)
-        diagOS << "VPTO LLVM emission failed: unsupported vsts dist immediate\n";
+        diagOS << "PTO Micro Instruction Set LLVM emission failed: unsupported vsts dist immediate\n";
       return failure();
     }
     callArgs.push_back(op->getOperand(0));
@@ -2548,7 +2548,7 @@ static LogicalResult rewriteVPTOOp(Operation *op, ModuleOp module,
     callArgs.push_back(*basePtr);
     callArgs.push_back(getI32Constant(builder, loc, *mode));
   } else {
-    diagOS << "VPTO LLVM emission failed: op lowering is not implemented for "
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: op lowering is not implemented for "
            << op->getName().getStringRef() << "\n";
     return failure();
   }
@@ -2703,7 +2703,7 @@ collectTopLevelLoopsInPreorder(llvm::LoopInfo &loopInfo) {
 // the latch. Even if the condition later folds to a constant, the exported LLVM
 // CFG can still violate the Bisheng-only latch contract.
 //
-// Therefore VPTO LLVM emission treats this as a required postcondition instead
+// Therefore PTO Micro Instruction Set LLVM emission treats this as a required postcondition instead
 // of a best-effort cleanup:
 //   - if the loop already satisfies the contract, keep it as-is
 //   - otherwise normalize all latch predecessors through a dummy block
@@ -2719,13 +2719,13 @@ static LogicalResult ensureDummyPredForAIVectorScopeLatch(llvm::Loop *loop,
 
   llvm::BasicBlock *latch = loop->getLoopLatch();
   if (!latch) {
-    diagOS << "VPTO LLVM emission failed: aivscope loop is missing a latch\n";
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: aivscope loop is missing a latch\n";
     return failure();
   }
 
   llvm::SmallVector<llvm::BasicBlock *, 4> preds(llvm::predecessors(latch));
   if (preds.empty()) {
-    diagOS << "VPTO LLVM emission failed: aivscope latch has no predecessor\n";
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: aivscope latch has no predecessor\n";
     return failure();
   }
 
@@ -2733,13 +2733,13 @@ static LogicalResult ensureDummyPredForAIVectorScopeLatch(llvm::Loop *loop,
       latch, preds, "aivscope.dummy", static_cast<llvm::DominatorTree *>(nullptr),
       static_cast<llvm::LoopInfo *>(nullptr), nullptr, /*PreserveLCSSA=*/false);
   if (!dummy) {
-    diagOS << "VPTO LLVM emission failed: failed to normalize aivscope latch "
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: failed to normalize aivscope latch "
               "predecessors\n";
     return failure();
   }
 
   if (!satisfiesAIVectorScopeLatchPostcondition(loop)) {
-    diagOS << "VPTO LLVM emission failed: normalized aivscope latch still does "
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: normalized aivscope latch still does "
               "not satisfy the single-predecessor/single-successor contract\n";
     return failure();
   }
@@ -2757,7 +2757,7 @@ static LogicalResult attachAIVectorScopeMetadata(
     llvm::DominatorTree dt(function);
     llvm::LoopInfo loopInfo(dt);
     if (loopInfo.empty()) {
-      diagOS << "VPTO LLVM emission failed: expected " << it->second
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: expected " << it->second
              << " aivscope loop(s) in function " << function.getName()
              << ", but no LLVM loops were found\n";
       return failure();
@@ -2767,7 +2767,7 @@ static LogicalResult attachAIVectorScopeMetadata(
     for (unsigned index = 0; index < expectedCount; ++index) {
       auto loops = collectTopLevelLoopsInPreorder(loopInfo);
       if (loops.size() <= index) {
-        diagOS << "VPTO LLVM emission failed: expected at least "
+        diagOS << "PTO Micro Instruction Set LLVM emission failed: expected at least "
                << expectedCount << " top-level loop(s) in function "
                << function.getName() << ", but only found " << loops.size()
                << " after lowering\n";
@@ -2783,7 +2783,7 @@ static LogicalResult attachAIVectorScopeMetadata(
       loopInfo.analyze(dt);
       loops = collectTopLevelLoopsInPreorder(loopInfo);
       if (loops.size() <= index) {
-        diagOS << "VPTO LLVM emission failed: aivscope loop disappeared after "
+        diagOS << "PTO Micro Instruction Set LLVM emission failed: aivscope loop disappeared after "
                   "latch normalization in function "
                << function.getName() << "\n";
         return failure();
@@ -2792,14 +2792,14 @@ static LogicalResult attachAIVectorScopeMetadata(
 
       llvm::BasicBlock *latch = loop->getLoopLatch();
       if (!latch) {
-        diagOS << "VPTO LLVM emission failed: aivscope loop has no latch after "
+        diagOS << "PTO Micro Instruction Set LLVM emission failed: aivscope loop has no latch after "
                   "normalization in function "
                << function.getName() << "\n";
         return failure();
       }
       auto *terminator = latch->getTerminator();
       if (!terminator) {
-        diagOS << "VPTO LLVM emission failed: aivscope latch has no terminator "
+        diagOS << "PTO Micro Instruction Set LLVM emission failed: aivscope latch has no terminator "
                   "in function "
                << function.getName() << "\n";
         return failure();
@@ -2868,7 +2868,7 @@ queryDefaultTargetAttrs(const VPTOEmissionOptions &options,
 
   if (options.targetTriple.empty() || options.march.empty() ||
       options.aicoreArch.empty()) {
-    diagOS << "VPTO LLVM emission failed: missing target query options\n";
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: missing target query options\n";
     return failure();
   }
 
@@ -2879,7 +2879,7 @@ queryDefaultTargetAttrs(const VPTOEmissionOptions &options,
 
   auto bisheng = llvm::sys::findProgramByName("bisheng");
   if (!bisheng) {
-    diagOS << "VPTO LLVM emission failed: unable to find 'bisheng' in PATH\n";
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: unable to find 'bisheng' in PATH\n";
     return failure();
   }
   const std::string &bishengPath = *bisheng;
@@ -2890,7 +2890,7 @@ queryDefaultTargetAttrs(const VPTOEmissionOptions &options,
   int outputFD = -1;
   if (auto ec = llvm::sys::fs::createTemporaryFile("ptoas-vpto-target-query",
                                                    "c", inputFD, inputPath)) {
-    diagOS << "VPTO LLVM emission failed: cannot create bisheng query input: "
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: cannot create bisheng query input: "
            << ec.message() << "\n";
     return failure();
   }
@@ -2898,7 +2898,7 @@ queryDefaultTargetAttrs(const VPTOEmissionOptions &options,
                                                    "ll", outputFD, outputPath)) {
     llvm::sys::fs::remove(inputPath);
     llvm::sys::Process::SafelyCloseFileDescriptor(inputFD);
-    diagOS << "VPTO LLVM emission failed: cannot create bisheng query output: "
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: cannot create bisheng query output: "
            << ec.message() << "\n";
     return failure();
   }
@@ -2920,7 +2920,7 @@ queryDefaultTargetAttrs(const VPTOEmissionOptions &options,
   if (auto ec = llvm::sys::fs::createTemporaryFile("ptoas-vpto-target-query",
                                                    "stderr", stderrFD,
                                                    stderrPath)) {
-    diagOS << "VPTO LLVM emission failed: cannot create bisheng query stderr: "
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: cannot create bisheng query stderr: "
            << ec.message() << "\n";
     return failure();
   }
@@ -2960,7 +2960,7 @@ queryDefaultTargetAttrs(const VPTOEmissionOptions &options,
       stderrBuffer ? stderrBuffer.get()->getBuffer() : llvm::StringRef();
 
   if (execFailed || rc != 0) {
-    diagOS << "VPTO LLVM emission failed: bisheng target query failed\n";
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: bisheng target query failed\n";
     diagOS << "Command:";
     for (llvm::StringRef arg : args)
       diagOS << " " << arg;
@@ -2974,7 +2974,7 @@ queryDefaultTargetAttrs(const VPTOEmissionOptions &options,
 
   auto outputBuffer = llvm::MemoryBuffer::getFile(outputPath);
   if (!outputBuffer) {
-    diagOS << "VPTO LLVM emission failed: cannot read bisheng query output\n";
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: cannot read bisheng query output\n";
     return failure();
   }
 
@@ -2983,7 +2983,7 @@ queryDefaultTargetAttrs(const VPTOEmissionOptions &options,
   FailureOr<std::string> targetFeatures = extractQuotedLLVMFnAttr(
       outputBuffer.get()->getBuffer(), "target-features");
   if (failed(targetCPU) || failed(targetFeatures)) {
-    diagOS << "VPTO LLVM emission failed: cannot parse bisheng target attrs\n";
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: cannot parse bisheng target attrs\n";
     diagOS << outputBuffer.get()->getBuffer() << "\n";
     return failure();
   }
@@ -3001,7 +3001,7 @@ applyQueriedTargetAttrs(ModuleOp module, const VPTOEmissionOptions &options,
     if (options.defaultTargetCPU.empty() ||
         options.defaultTargetFeatures.empty())
       return failure();
-    diagOS << "VPTO LLVM emission: falling back to configured default target attributes\n";
+    diagOS << "PTO Micro Instruction Set LLVM emission: falling back to configured default target attributes\n";
     attrs = QueriedTargetAttrs{options.defaultTargetCPU,
                                options.defaultTargetFeatures};
   }
@@ -3204,7 +3204,7 @@ static LogicalResult rewriteFunctionsToEmitCStyleABI(
     }
 
     if (!supported || oldArgCursor != function->arg_size()) {
-      diagOS << "VPTO LLVM emission warning: skipping ABI rewrite for "
+      diagOS << "PTO Micro Instruction Set LLVM emission warning: skipping ABI rewrite for "
              << function->getName()
              << " because the lowered signature does not match the seam spec\n";
       continue;
@@ -3239,7 +3239,7 @@ static LogicalResult rewriteFunctionsToEmitCStyleABI(
         llvm::Value *casted = castABIValue(
             builder, publicArg, function->getArg(oldBase)->getType());
         if (!casted) {
-          diagOS << "VPTO LLVM emission failed: cannot cast scalar arg for "
+          diagOS << "PTO Micro Instruction Set LLVM emission failed: cannot cast scalar arg for "
                  << originalName << "\n";
           return failure();
         }
@@ -3262,7 +3262,7 @@ static LogicalResult rewriteFunctionsToEmitCStyleABI(
       llvm::Value *stride = materializeABIExpr(
           builder, argSpec.memrefSpec.stride, replacement, oldStrideTy);
       if (!allocated || !aligned || !offset || !size || !stride) {
-        diagOS << "VPTO LLVM emission failed: cannot materialize direct ABI for "
+        diagOS << "PTO Micro Instruction Set LLVM emission failed: cannot materialize direct ABI for "
                << originalName << "\n";
         return failure();
       }
@@ -3282,7 +3282,7 @@ static LogicalResult rewriteFunctionsToEmitCStyleABI(
     llvm::BasicBlock *oldEntry = &replacement->getEntryBlock();
     llvm::BasicBlock *clonedEntry = oldEntry->getNextNode();
     if (!clonedEntry) {
-      diagOS << "VPTO LLVM emission failed: cloned function body is empty for "
+      diagOS << "PTO Micro Instruction Set LLVM emission failed: cloned function body is empty for "
              << originalName << "\n";
       return failure();
     }
@@ -3312,7 +3312,7 @@ buildLLVMModuleFromVPTO(ModuleOp module, llvm::LLVMContext &llvmContext,
     return nullptr;
 
   if (failed(rewriteVPTOOps(*cloned, diagOS))) {
-    diagOS << "VPTO LLVM emission failed: VPTO-to-call rewriting failed\n";
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: PTO Micro Instruction Set-to-call rewriting failed\n";
     return nullptr;
   }
   normalizeFuncSignaturesForOfficialLLVMLowering(*cloned);
@@ -3327,7 +3327,7 @@ buildLLVMModuleFromVPTO(ModuleOp module, llvm::LLVMContext &llvmContext,
   pm.addPass(createConvertControlFlowToLLVMPass());
   pm.addPass(createReconcileUnrealizedCastsPass());
   if (failed(pm.run(*cloned))) {
-    diagOS << "VPTO LLVM emission failed: official lowering pipeline failed\n";
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: official lowering pipeline failed\n";
     return nullptr;
   }
 
@@ -3338,7 +3338,7 @@ buildLLVMModuleFromVPTO(ModuleOp module, llvm::LLVMContext &llvmContext,
   registerLLVMDialectTranslation(*cloned->getContext());
   auto llvmModule = translateModuleToLLVMIR(cloned.get(), llvmContext);
   if (!llvmModule) {
-    diagOS << "VPTO LLVM emission failed: LLVM IR export failed\n";
+    diagOS << "PTO Micro Instruction Set LLVM emission failed: LLVM IR export failed\n";
     return nullptr;
   }
 

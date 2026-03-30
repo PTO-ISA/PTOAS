@@ -1,4 +1,4 @@
-//===- PTOVPTOVersionSelection.cpp - VPTO version selection pass ---------===//
+//===- PTOVPTOVersionSelection.cpp - PTO Micro Instruction Set version selection pass ---------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -28,7 +28,7 @@ static FailureOr<PTOLoweringChoiceAttr>
 selectPTOLoweringChoiceForOp(Operation *op) {
   if (!op->getBlock()) {
     op->emitOpError()
-        << "VPTO version selection requires candidate op to remain attached to "
+        << "PTO Micro Instruction Set version selection requires candidate op to remain attached to "
            "a block";
     return failure();
   }

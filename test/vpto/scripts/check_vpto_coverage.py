@@ -9,7 +9,7 @@ from pathlib import Path
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Check VPTO manifest/spec/TD/test inventory consistency."
+        description="Check PTO Micro Instruction Set manifest/spec/TD/test inventory consistency."
     )
     parser.add_argument(
         "--strict",
@@ -203,7 +203,7 @@ def main():
         )
 
     print(
-        f"VPTO manifest summary: manifest={len(manifest_ops)} declared={len(declared_ops)} "
+        f"PTO Micro Instruction Set manifest summary: manifest={len(manifest_ops)} declared={len(declared_ops)} "
         f"spec={len(spec_ops)} tested={len(test_ops)} lowered={len(lowered_ops)}"
     )
 
@@ -218,7 +218,7 @@ def main():
 
     if failures or (args.strict and warnings):
         return 1
-    print("OK: VPTO manifest inventory check passed")
+    print("OK: PTO Micro Instruction Set manifest inventory check passed")
     return 0
 
 

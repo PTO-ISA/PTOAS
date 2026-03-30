@@ -143,7 +143,7 @@ static LogicalResult canonicalizeBoundaryCastPtrOps(ModuleOp module,
         resultType.getMemorySpace(), rewriter, castOp.getLoc());
     if (!ptrValue) {
       if (diagOS) {
-        *diagOS << "VPTO emission-boundary ptr rewrite failed: could not "
+        *diagOS << "PTO Micro Instruction Set emission-boundary ptr rewrite failed: could not "
                    "canonicalize pto.castptr input for ";
         castOp->print(*diagOS);
         *diagOS << "\n";
@@ -184,7 +184,7 @@ static LogicalResult canonicalizeSupportedVPTOBufferLikeOps(
       Attribute memorySpace = getVPTOBufferMemorySpace(operand);
       if (!elementType || !memorySpace) {
         if (diagOS) {
-          *diagOS << "VPTO emission-boundary ptr rewrite failed: could not "
+          *diagOS << "PTO Micro Instruction Set emission-boundary ptr rewrite failed: could not "
                      "derive element type or memory space for operand of ";
           op->print(*diagOS);
           *diagOS << "\n";
@@ -197,7 +197,7 @@ static LogicalResult canonicalizeSupportedVPTOBufferLikeOps(
                                                      op->getLoc());
       if (!ptrValue) {
         if (diagOS) {
-          *diagOS << "VPTO emission-boundary ptr rewrite failed: could not "
+          *diagOS << "PTO Micro Instruction Set emission-boundary ptr rewrite failed: could not "
                      "materialize pointer operand for ";
           op->print(*diagOS);
           *diagOS << "\n";
@@ -251,7 +251,7 @@ struct PTOVPTOPtrBoundaryPass
 
 LogicalResult mlir::pto::convertVPTOEmissionBoundaryToPtr(
     ModuleOp module, llvm::raw_ostream *diagOS) {
-  // VPTO kernels use ptr-only entry semantics at the emission boundary: the
+  // PTO Micro Instruction Set kernels use ptr-only entry semantics at the emission boundary: the
   // function ABI keeps only the same-space base pointer, while shape/stride
   // state remains in SSA. Body-level op canonicalization is added on top of
   // this entry rewrite in follow-up tasks.
@@ -276,7 +276,7 @@ LogicalResult mlir::pto::convertVPTOEmissionBoundaryToPtr(
       Type newType = convertVPTOBoundaryMemRefType(inputType);
       if (!newType) {
         if (diagOS)
-          *diagOS << "VPTO emission-boundary ptr rewrite failed: unsupported "
+          *diagOS << "PTO Micro Instruction Set emission-boundary ptr rewrite failed: unsupported "
                      "memref argument type in "
                   << func.getName() << ": " << inputType << "\n";
         sawFailure = true;
@@ -311,7 +311,7 @@ LogicalResult mlir::pto::convertVPTOEmissionBoundaryToPtr(
           continue;
 
         if (diagOS) {
-          *diagOS << "VPTO emission-boundary ptr rewrite failed: argument "
+          *diagOS << "PTO Micro Instruction Set emission-boundary ptr rewrite failed: argument "
                   << idx << " of " << func.getName()
                   << " still feeds a memref-dependent user after ptr rewrite:\n";
           user->print(*diagOS);
@@ -325,7 +325,7 @@ LogicalResult mlir::pto::convertVPTOEmissionBoundaryToPtr(
       if (!isa<BaseMemRefType>(resultType))
         continue;
       if (diagOS)
-        *diagOS << "VPTO emission-boundary ptr rewrite failed: memref result "
+        *diagOS << "PTO Micro Instruction Set emission-boundary ptr rewrite failed: memref result "
                    "is unsupported for "
                 << func.getName() << ": " << resultType << "\n";
       sawFailure = true;

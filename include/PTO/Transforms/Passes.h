@@ -35,7 +35,7 @@ enum class PTOArch {
   A5,
 };
 
-// EmitC remains the pass-driven backend; the VPTO backend is emitted directly
+// EmitC remains the pass-driven backend; the PTO Micro Instruction Set backend is emitted directly
 // from tools/ptoas at the final backend boundary.
 
 std::unique_ptr<Pass> createPTOHighDimLoweringPass();

@@ -27,7 +27,7 @@ using namespace mlir;
 namespace {
 
 // Contract note:
-//   PTOLowLevelLoopFusion now runs on VPTO post-lowering `scf.for + pto.*`
+//   PTOLowLevelLoopFusion now runs on PTO Micro Instruction Set post-lowering `scf.for + pto.*`
 //   loop nests that remain inside pto.fusion_region until explicit flatten.
 //   The matcher below intentionally stays conservative: it only fuses adjacent
 //   loop stages with the same loop-header structure and side-effect-free setup

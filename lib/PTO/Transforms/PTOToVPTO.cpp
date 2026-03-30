@@ -1,4 +1,4 @@
-//===- PTOToVPTO.cpp - PTO to VPTO pass wiring ---------------------------===//
+//===- PTOToVPTO.cpp - PTO to PTO Micro Instruction Set pass wiring ---------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -51,7 +51,7 @@ resolveVPTOLoweringStrategyForOp(Operation *op,
     if (requiresExplicitVPTOLoweringChoice(op)) {
       op->emitOpError()
           << "requires '" << kPTOLoweringChoiceAttrName
-          << "' before PTOToVPTO in VPTO fusion mainline, but the attribute is "
+          << "' before PTOToVPTO in PTO Micro Instruction Set fusion mainline, but the attribute is "
              "missing";
       return failure();
     }
